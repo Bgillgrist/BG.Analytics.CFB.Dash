@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+from utils.forecast_defaults import DEFAULT_GAME_MODEL, game_prediction_cte
 from utils.db import read_df
 from utils.conquest_slide_runtime import load_slide_helpers
 from utils.schedule_awards import build_award_shortlists, shortlist_table
@@ -482,43 +483,10 @@ def prediction_row_order_sql(prediction_columns: set[str]) -> str:
 
 
 def latest_prediction_ctes(table_name: str, run_columns: set[str], prediction_columns: set[str]) -> str:
-    status_filter = (
-        "AND LOWER(COALESCE(r.status, 'success')) IN ('success', 'succeeded', 'complete', 'completed')"
-        if "status" in run_columns
-        else ""
+    return game_prediction_cte(
+        prediction_table_sql(table_name), run_columns, prediction_columns,
+        prediction_row_order_sql(prediction_columns),
     )
-    order_columns = [
-        col
-        for col in ["completed_at", "created_at", "game_prediction_run_id"]
-        if col in run_columns
-    ]
-    order_sql = ", ".join(f"r.{quote_identifier(col)} DESC NULLS LAST" for col in order_columns)
-    if not order_sql:
-        order_sql = "r.game_prediction_run_id DESC"
-
-    run_time_columns = [col for col in ["completed_at", "created_at"] if col in run_columns]
-    if run_time_columns:
-        run_time_sql = "COALESCE(" + ", ".join(f"r.{quote_identifier(col)}" for col in run_time_columns) + ")"
-        pregame_filter = f"AND (g.startdate IS NULL OR {run_time_sql} IS NULL OR {run_time_sql} <= g.startdate)"
-    else:
-        pregame_filter = ""
-
-    return f"""
-        WITH latest_predictions AS (
-            SELECT DISTINCT ON (p.gameid)
-                p.*
-            FROM {prediction_table_sql(table_name)} p
-            JOIN public.game_prediction_runs r
-              ON p.game_prediction_run_id = r.game_prediction_run_id
-            JOIN public.game_data g
-              ON p.gameid = g.id::text
-            WHERE r.season = :season
-              AND g.season = :season
-              {status_filter}
-              {pregame_filter}
-            ORDER BY p.gameid, {order_sql}{prediction_row_order_sql(prediction_columns)}
-        )
-    """
 
 
 @st.cache_data(ttl=300)
@@ -602,7 +570,7 @@ def get_prediction_data(season: int) -> pd.DataFrame:
         sql = f"""
         {latest_prediction_ctes(prediction_table, run_columns, prediction_columns)}
         SELECT
-            {", ".join(select_parts)}
+            {", ".join(select_parts)}, p.forecast_run_type
         FROM latest_predictions p
         JOIN public.game_data g
           ON p.gameid = g.id::text
@@ -771,6 +739,10 @@ def weekly_table(schedule: pd.DataFrame, week_label: str, conferences: list[str]
             ),
         }
     )
+    if "forecast_run_type" in df.columns:
+        display["Forecast Source"] = df["forecast_run_type"].map({
+            "manual": "Saved pregame", "nightly": "Saved pregame", "backfill": "Historical backfill",
+        })
     return display.style.apply(weekly_row_style(outcomes), axis=1)
 
 
@@ -1575,6 +1547,7 @@ if not seasons:
     st.stop()
 
 season_col, week_col, conf_col = st.columns([1, 1, 2.4])
+st.caption(f"Game forecasts default to {DEFAULT_GAME_MODEL}. Completed games may use historical backfills.")
 with season_col:
     selected_season = st.selectbox("Season", seasons, index=0)
 

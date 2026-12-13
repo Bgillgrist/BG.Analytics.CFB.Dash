@@ -2,6 +2,7 @@
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from utils.forecast_defaults import DEFAULT_GAME_MODEL
 
 try:
     from utils import betting
@@ -25,6 +26,36 @@ if seasons.empty:
     st.stop()
 
 season = st.selectbox("Season", seasons.season.astype(int).tolist())
+forecast_mode = st.selectbox("Forecast model", [DEFAULT_GAME_MODEL, "Saved betting classifiers"])
+if forecast_mode == DEFAULT_GAME_MODEL:
+    if st.button("Reload current odds"):
+        betting.load_ridge_comparisons.clear()
+    try:
+        comparisons = betting.load_ridge_comparisons(season)
+    except Exception:
+        st.error("Ridge forecasts and sportsbook quotes could not be loaded.")
+        st.stop()
+
+    st.caption("Spread gaps compare points. Moneyline gaps compare the Ridge win probability with the price’s break-even probability.")
+    if comparisons.empty:
+        st.info("No upcoming Ridge forecasts have matching sportsbook quotes.")
+        st.stop()
+
+    spread_tab, moneyline_tab = st.tabs(["Spread comparison", "Moneyline comparison"])
+    with spread_tab:
+        spread = comparisons.loc[comparisons.market.eq("spread"),
+            ["team", "opponent", "provider", "model_spread", "handicap", "spread_gap"]]
+        st.dataframe(spread.rename(columns={"handicap": "Sportsbook spread", "model_spread": "Ridge spread",
+                                            "spread_gap": "Gap (points)"}), hide_index=True, width="stretch")
+        st.caption("A positive gap means the sportsbook offers that team more points than the Ridge spread.")
+    with moneyline_tab:
+        moneyline = comparisons.loc[comparisons.market.eq("moneyline"),
+            ["team", "opponent", "provider", "american", "win_pct", "break_even_pct", "win_edge_pp"]]
+        st.dataframe(moneyline.rename(columns={"american": "Moneyline", "win_pct": "Ridge win %",
+            "break_even_pct": "Break-even %", "win_edge_pp": "Gap (percentage points)"}),
+            hide_index=True, width="stretch")
+    st.stop()
+
 try:
     data = betting.load_current_data(season)
     refresh_ready = betting.can_refresh()

@@ -32,8 +32,9 @@ def sources(monkeypatch):
     monkeypatch.setattr(model_data, "load_seasons", lambda: available)
     monkeypatch.setattr(model_data, "load_metric_catalog", lambda: ["offense_newmetric"])
     games = pd.DataFrame([game(), game("002", week=2, kickoff="2025-09-13T16:00Z", homepoints=10, awaypoints=20)])
-    forecasts = pd.DataFrame([forecast(), forecast("other", game_id="002", home_win_probability=.2),
-                              forecast("research", run_type="backfill", forecast_completed_at="2026-01-01T08:00Z")])
+    forecasts = pd.DataFrame([forecast(model_version="BG.2027.Ridge"), forecast("other", game_id="002", home_win_probability=.2, model_version="BG.2027.Ridge"),
+                              forecast("research", model_version="BG.2027.Ridge", run_type="backfill", forecast_completed_at="2026-01-01T08:00Z"),
+                              forecast("newer-legacy", model_version="xgb", forecast_completed_at="2025-09-06T14:00Z")])
     monkeypatch.setattr(model_data, "load_performance", lambda seasons: (games, forecasts))
     calls = []
     def modeling_inputs(start, end, metrics, market=False):
@@ -56,6 +57,7 @@ def sources(monkeypatch):
 def test_performance_tabs_filters_research_and_downloads(sources):
     page = AppTest.from_file(str(ROOT / "app/pages/predictive_performance.py"), default_timeout=30).run()
     assert not page.exception
+    assert widget(page.selectbox, "Forecast model").value == "BG.2027.Ridge"
     assert [tab.label for tab in page.tabs] == ["Overview", "Win Probabilities", "Margins & Totals", "Breakdowns", "Game Audit"]
     assert any(metric.label == "Graded forecasts" and metric.value == "2" for metric in page.metric)
     widget(page.multiselect, "Teams").set_value(["Bravo"]).run()

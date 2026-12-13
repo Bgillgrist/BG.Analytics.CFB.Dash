@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+from utils.forecast_defaults import game_prediction_cte, model_preference_sql
 from utils.db import read_df
 from utils.movement_graphic import movement_graphic_controls
 from utils.rankings_analysis import (
@@ -677,43 +678,10 @@ def prediction_row_order_sql(prediction_columns: set[str]) -> str:
 
 
 def latest_prediction_ctes(table_name: str, run_columns: set[str], prediction_columns: set[str]) -> str:
-    status_filter = (
-        "AND LOWER(COALESCE(r.status, 'success')) IN ('success', 'succeeded', 'complete', 'completed')"
-        if "status" in run_columns
-        else ""
+    return game_prediction_cte(
+        prediction_table_sql(table_name), run_columns, prediction_columns,
+        prediction_row_order_sql(prediction_columns),
     )
-    order_columns = [
-        col
-        for col in ["completed_at", "created_at", "game_prediction_run_id"]
-        if col in run_columns
-    ]
-    order_sql = ", ".join(f"r.{quote_identifier(col)} DESC NULLS LAST" for col in order_columns)
-    if not order_sql:
-        order_sql = "r.game_prediction_run_id DESC"
-
-    return f"""
-        WITH latest_run AS (
-            SELECT r.game_prediction_run_id
-            FROM public.game_prediction_runs r
-            WHERE r.season = :season
-              {status_filter}
-              AND EXISTS (
-                  SELECT 1
-                  FROM {prediction_table_sql(table_name)} p
-                  WHERE p.game_prediction_run_id = r.game_prediction_run_id
-              )
-            ORDER BY {order_sql}
-            LIMIT 1
-        ),
-        latest_predictions AS (
-            SELECT DISTINCT ON (p.gameid)
-                p.*
-            FROM {prediction_table_sql(table_name)} p
-            JOIN latest_run lr
-              ON p.game_prediction_run_id = lr.game_prediction_run_id
-            ORDER BY p.gameid{prediction_row_order_sql(prediction_columns)}
-        )
-    """
 
 
 @st.cache_data(ttl=300)
@@ -911,6 +879,8 @@ def get_snapshot_power_rankings(season: int, completed_date: date | None) -> pd.
     completed_select = "r.completed_at" if "completed_at" in run_columns else "r.created_at AS completed_at"
     created_select = "r.created_at" if "created_at" in run_columns else f"{completed_expr} AS created_at"
     model_select = "r.model_version" if "model_version" in run_columns else "NULL::text AS model_version"
+    model_order = (model_preference_sql("r.model_version", derived=True) + ", "
+                   if "model_version" in run_columns else "")
     hfa_run_select = (
         "r.home_field_advantage"
         if "home_field_advantage" in run_columns
@@ -969,7 +939,7 @@ def get_snapshot_power_rankings(season: int, completed_date: date | None) -> pd.
             WHERE r.season = :season
               AND r.status = 'success'
               AND {selected_date_expr} <= :completed_date
-            ORDER BY {completed_expr} DESC, r.team_rating_run_id DESC
+            ORDER BY {model_order}{completed_expr} DESC, r.team_rating_run_id DESC
             LIMIT 1
         )
         SELECT

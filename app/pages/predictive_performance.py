@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from utils import model_data, model_charts
+from utils.forecast_defaults import DEFAULT_GAME_MODEL
 from utils.predictive_performance import (
     breakdown, calibration, csv_bytes, filter_games, metrics, select_forecasts, team_rows, zip_csvs,
 )
@@ -36,24 +37,31 @@ else:
                "Missing or TBD kickoff times cannot establish pregame eligibility. Current corrected final scores are used.")
 try:
     games, forecasts = model_data.load_performance(seasons)
-    audit = select_forecasts(games, forecasts, source, horizon)
+    available_versions = forecasts.get("model_version", pd.Series(dtype=str))
+    other_versions = sorted(set(available_versions.dropna()) - {DEFAULT_GAME_MODEL})
+    selected_model = st.selectbox("Forecast model", [DEFAULT_GAME_MODEL, "All versions", *other_versions])
+    selected_forecasts = (forecasts if selected_model == "All versions"
+                          else forecasts.loc[available_versions.eq(selected_model)])
+    audit = select_forecasts(games, selected_forecasts, source, horizon)
 except Exception:
     st.error("Prediction snapshots could not be prepared. Check the database connection and prediction tables, then try again.")
     st.stop()
 if audit.empty:
     st.info("No FBS-vs-FBS games match these seasons.")
     st.stop()
+if selected_model == DEFAULT_GAME_MODEL and not audit.eligible_forecast.any() and source == "Saved pregame":
+    st.info("No Ridge forecasts meet this saved-pregame cutoff. Historical research shows the separate Ridge backfill.")
+
 first, second, third = st.columns(3)
 teams = first.multiselect("Teams", sorted(set(audit.home_team.dropna()) | set(audit.away_team.dropna())))
 conferences = second.multiselect("Conferences", sorted(set(audit.home_conference.dropna()) | set(audit.away_conference.dropna())))
-versions = third.multiselect("Model versions", sorted(audit.model_version.dropna().unique()))
+versions = third.multiselect("Graded model versions", sorted(audit.model_version.dropna().unique()))
 first, second = st.columns(2)
 weeks = first.multiselect("Weeks", sorted(audit.week.dropna().astype(int).unique()))
 phases = second.multiselect("Season type", sorted(audit.season_type.dropna().unique()))
 filtered = filter_games(audit, teams=teams, conferences=conferences, versions=versions, weeks=weeks, phases=phases)
 st.caption("Empty filters include all values. Team and conference filters match either participant. "
-           "Model-version filters apply after the forecast is selected; they never select an older forecast. "
-           "The stored combined version label does not identify spread and total input usage separately.")
+           "Forecast model sets the source before selection. The graded-version filter narrows displayed results.")
 tabs = st.tabs(["Overview", "Win Probabilities", "Margins & Totals", "Breakdowns", "Game Audit"])
 with tabs[0]:
     for column, label, count in zip(st.columns(3), ["Scheduled games", "Completed valid results", "Graded forecasts"],

@@ -6,6 +6,7 @@ import pandas as pd
 import numpy as np
 import altair as alt
 import plotly.graph_objects as go
+from utils.forecast_defaults import DEFAULT_GAME_MODEL, game_prediction_cte, model_preference_sql
 from utils.db import read_df
 
 
@@ -250,43 +251,10 @@ def prediction_row_order_sql(prediction_columns: set[str]) -> str:
 
 
 def latest_prediction_ctes(table_name: str, run_columns: set[str], prediction_columns: set[str]) -> str:
-    status_filter = (
-        "AND LOWER(COALESCE(r.status, 'success')) IN ('success', 'succeeded', 'complete', 'completed')"
-        if "status" in run_columns
-        else ""
+    return game_prediction_cte(
+        prediction_table_sql(table_name), run_columns, prediction_columns,
+        prediction_row_order_sql(prediction_columns),
     )
-    order_columns = [
-        col
-        for col in ["completed_at", "created_at", "game_prediction_run_id"]
-        if col in run_columns
-    ]
-    order_sql = ", ".join(f"r.{quote_identifier(col)} DESC NULLS LAST" for col in order_columns)
-    if not order_sql:
-        order_sql = "r.game_prediction_run_id DESC"
-
-    return f"""
-        WITH latest_run AS (
-            SELECT r.game_prediction_run_id
-            FROM public.game_prediction_runs r
-            WHERE r.season = :season
-              {status_filter}
-              AND EXISTS (
-                  SELECT 1
-                  FROM {prediction_table_sql(table_name)} p
-                  WHERE p.game_prediction_run_id = r.game_prediction_run_id
-              )
-            ORDER BY {order_sql}
-            LIMIT 1
-        ),
-        latest_predictions AS (
-            SELECT DISTINCT ON (p.gameid)
-                p.*
-            FROM {prediction_table_sql(table_name)} p
-            JOIN latest_run lr
-              ON p.game_prediction_run_id = lr.game_prediction_run_id
-            ORDER BY p.gameid{prediction_row_order_sql(prediction_columns)}
-        )
-    """
 
 
 def get_table_columns(table_name: str) -> set[str]:
@@ -348,7 +316,10 @@ def get_season_prediction(team: str | None, season: int | None) -> pd.Series:
         if "game_prediction_run_id" in table_columns
         else ""
     )
-    order_parts = ["gpr.created_at DESC"] if "game_prediction_run_id" in table_columns else []
+    order_parts = [
+        model_preference_sql("gpr.model_version"),
+        "gpr.created_at DESC NULLS LAST",
+    ] if "game_prediction_run_id" in table_columns else []
     order_columns = [
         col
         for col in [
@@ -426,8 +397,9 @@ def get_latest_ranking_projection(team: str | None, season: int | None) -> pd.Se
     if not team or season is None:
         return pd.Series(dtype="object")
 
+    preference = model_preference_sql("rp.model_version", derived=True)
     df = read_df(
-        """
+        f"""
         WITH latest_row AS (
             SELECT
                 rp.*,
@@ -447,7 +419,7 @@ def get_latest_ranking_projection(team: str | None, season: int | None) -> pd.Se
             WHERE rp.season = :season
               AND rp.team = :team
               AND LOWER(COALESCE(rp.classification, '')) = 'fbs'
-            ORDER BY rp.run_date DESC, rp.created_at DESC, rp.ranking_projection_run_id DESC
+            ORDER BY {preference}, rp.run_date DESC, rp.created_at DESC, rp.ranking_projection_run_id DESC
             LIMIT 1
         )
         SELECT *
@@ -1049,6 +1021,13 @@ def build_season_games_table(games: pd.DataFrame, team: str):
             "Model Version": games["model_version"].astype("object"),
         }
     )
+    if "forecast_run_type" in games:
+        finished = games["completed"].map(truthy)
+        display["Pregame Win Probability"] = display["Win Probability"].where(finished & color_values.notna())
+        display["Pregame Model"] = display["Model Version"].where(finished)
+        display["Forecast Source"] = games["forecast_run_type"].map({
+            "manual": "Saved pregame", "nightly": "Saved pregame", "backfill": "Historical backfill",
+        })
     for index, game in games.loc[games["completed"].map(truthy)].iterrows():
         display.at[index, "Model Version"] = "Game Result"
         display.at[index, "Win Probability"] = "NA"
@@ -1147,6 +1126,7 @@ if selected_team:
         SELECT
             g.*,
             {"p.model_version AS model_version" if "model_version" in prediction_columns else "NULL::text AS model_version"},
+            p.forecast_run_type,
             {team_win_probability_sql(prediction_columns)} AS teamwinprob
         FROM public.game_data g
         LEFT JOIN latest_predictions p
@@ -1157,6 +1137,7 @@ if selected_team:
         SELECT
             g.*,
             NULL::text AS model_version,
+            NULL::text AS forecast_run_type,
             NULL::float AS teamwinprob
         FROM public.game_data g
         """
@@ -1189,6 +1170,7 @@ if selected_team:
 
     with left_col:
         st.subheader(f"Season Games for {selected_team}")
+        st.caption(f"Game forecasts default to {DEFAULT_GAME_MODEL}. Completed games may use reconstructed forecasts.")
         st.dataframe(
             build_season_games_table(team_games, selected_team),
             hide_index=True,

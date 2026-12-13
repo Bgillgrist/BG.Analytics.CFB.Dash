@@ -47,7 +47,9 @@ def load_performance(seasons):
     forecasts = read_df("""SELECT p.gameid::text AS game_id, p.game_prediction_run_id::text AS run_id,
         p.model_version, p.homewinprob AS home_win_probability,
         -p.homespread AS predicted_home_margin, p.totalpred AS predicted_total,
-        p.created_at AS prediction_created_at, r.run_type, r.status, r.run_date,
+        p.created_at AS prediction_created_at, r.run_type, r.status,
+        CASE WHEN r.run_type = 'backfill' THEN r.run_date::timestamp AT TIME ZONE 'America/New_York'
+             ELSE r.run_date::timestamp AT TIME ZONE 'UTC' END AS run_date,
         r.created_at AS run_created_at, r.completed_at AS forecast_completed_at
         FROM public.game_predictions_full p JOIN public.game_prediction_runs r
             ON r.game_prediction_run_id = p.game_prediction_run_id

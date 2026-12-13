@@ -164,3 +164,11 @@ def test_zero_changes_remain_zero_instead_of_missing():
     changes = add_changes(frame, frame)
     assert changes.loc[0, "playoff_prob_change"] == 0
     assert changes.loc[0, "projected_wins_change"] == 0
+
+
+def test_default_prefers_ridge_derived_snapshot_to_newer_legacy():
+    runs = pd.DataFrame([
+        run("ridge", "2026-09-06", model_version="season_sim_2026+BG.2027.Ridge"),
+        run("legacy", "2026-09-07", model_version="season_sim_2026+xgb"),
+    ])
+    assert select_snapshot(runs, 2026)["season_prediction_run_id"] == "ridge"

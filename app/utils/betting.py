@@ -183,3 +183,56 @@ def table_config():
         "units": st.column_config.NumberColumn("ML paper units", format="%+.2f"),
         "snapshot_age_hours": st.column_config.NumberColumn("Hours before kickoff", format="%.1f"),
     }
+
+
+def compare_ridge_quotes(games, quotes):
+    """Compare Ridge spreads and straight-up probabilities with the same side's quotes."""
+    if games.empty or quotes.empty:
+        return pd.DataFrame()
+    rows = quotes.merge(games, on="game_id", validate="many_to_one")
+    home = rows.side.eq("home")
+    rows["team"] = np.where(home, rows.home_team, rows.away_team)
+    rows["opponent"] = np.where(home, rows.away_team, rows.home_team)
+    rows["model_spread"] = np.where(home, rows.home_spread, -rows.home_spread)
+    probability = np.where(home, rows.home_win_probability, 1 - rows.home_win_probability)
+    american = pd.to_numeric(rows.american, errors="coerce")
+    price = american.abs()
+    implied = np.where(american.gt(0), 100 / (price + 100), price / (price + 100))
+    spread = rows.market.eq("spread")
+    rows["spread_gap"] = (rows.handicap - rows.model_spread).where(spread)
+    rows["win_pct"] = np.where(spread, np.nan, probability * 100)
+    rows["break_even_pct"] = np.where(spread, np.nan, implied * 100)
+    rows["win_edge_pp"] = rows.win_pct - rows.break_even_pct
+    return rows.sort_values(
+        ["market", "spread_gap", "win_edge_pp", "game_id", "provider"],
+        ascending=[True, False, False, True, True],
+    )
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def load_ridge_comparisons(season):
+    from utils.db import read_df
+    from utils.forecast_defaults import DEFAULT_GAME_MODEL, game_prediction_cte
+
+    forecast_cte = game_prediction_cte(
+        "public.game_predictions_full",
+        {"status", "run_type", "run_date", "completed_at", "created_at", "model_version"},
+        {"created_at", "model_version", "prediction_type"},
+    )
+    games = read_df(f"""
+        {forecast_cte}
+        SELECT p.gameid::text AS game_id, g.hometeam AS home_team, g.awayteam AS away_team,
+               p.homespread AS home_spread, p.homewinprob AS home_win_probability
+        FROM latest_predictions p
+        JOIN public.game_data g ON g.id::text = p.gameid AND g.season = p.season
+        WHERE p.model_version = :model AND g.startdate > NOW()
+          AND g.starttimetbd IS NOT TRUE AND g.completed IS NOT TRUE
+          AND LOWER(g.homeclassification) = 'fbs' AND LOWER(g.awayclassification) = 'fbs'
+          AND NOT (LOWER(BTRIM(COALESCE(g.notes, ''))) ~ '^(game )?cancel(l)?ed([ .:-]|$)')
+    """, {"season": int(season), "model": DEFAULT_GAME_MODEL})
+    if games.empty:
+        return pd.DataFrame()
+    with store.connect(credentials()) as conn:
+        conn.read_only = True
+        quotes = normalize_quotes(store.load_historical_quotes(conn, games.game_id.tolist()), games.game_id)
+    return compare_ridge_quotes(games, quotes)

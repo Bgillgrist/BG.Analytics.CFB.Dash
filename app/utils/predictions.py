@@ -4,6 +4,8 @@ from datetime import date
 
 import pandas as pd
 
+from utils.forecast_defaults import DEFAULT_GAME_MODEL
+
 
 WIN_BUCKETS = [f"probability_{wins}_wins" for wins in range(14)]
 CHANGE_METRICS = [
@@ -77,8 +79,10 @@ def select_snapshot(runs: pd.DataFrame, season: int, cutoff=None) -> pd.Series |
     for column in ("completed_at", "created_at"):
         eligible[column] = pd.to_datetime(eligible[column], utc=True)
     eligible["_id"] = eligible["season_prediction_run_id"].astype(str)
-    return eligible.sort_values(["completed_at", "created_at", "_id"],
-                                ascending=False, na_position="last").iloc[0].drop(labels="_id")
+    version = eligible["model_version"].fillna("")
+    eligible["_preferred"] = version.eq(DEFAULT_GAME_MODEL) | version.str.endswith("+" + DEFAULT_GAME_MODEL)
+    return eligible.sort_values(["_preferred", "completed_at", "created_at", "_id"],
+                                ascending=False, na_position="last").iloc[0].drop(labels=["_id", "_preferred"])
 
 
 def comparison_snapshot(runs: pd.DataFrame, current: pd.Series, comparison_date: date | None) -> pd.Series | None:

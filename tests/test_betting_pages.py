@@ -47,6 +47,12 @@ def setup_pages(monkeypatch):
     monkeypatch.setattr(betting,"load_seasons",lambda:pd.DataFrame({"season":[2026,2025]}))
     monkeypatch.setattr(betting,"load_data",lambda *args:data)
     monkeypatch.setattr(betting,"can_refresh",lambda:True)
+    monkeypatch.setattr(betting, "load_ridge_comparisons", lambda season: pd.DataFrame([
+        dict(market="spread", team="Alpha", opponent="Bravo", provider="Book A", model_spread=-6.,
+             handicap=-3.5, spread_gap=2.5),
+        dict(market="moneyline", team="Alpha", opponent="Bravo", provider="Book A", american=-110.,
+             win_pct=60., break_even_pct=52.38, win_edge_pp=7.62),
+    ]))
     def current_data(*args):
         current = betting.current_candidates(data)
         current = current.drop(columns=["as_of", "quote_age_hours"], errors="ignore")
@@ -67,6 +73,9 @@ def test_best_bets_defaults_and_filters_never_train(setup_pages):
     data,calls=setup_pages
     page=AppTest.from_file(str(ROOT/"app/pages/best_bets.py"),default_timeout=20).run()
     assert not page.exception
+    assert widget(page.selectbox, "Forecast model").value == "BG.2027.Ridge"
+    assert page.dataframe[0].value.iloc[0]["Ridge spread"] == -6.0
+    widget(page.selectbox, "Forecast model").select("Saved betting classifiers").run()
     assert widget(page.selectbox,"Show").value==10
     assert widget(page.selectbox,"Model").value=="teamrankings"
     assert len(page.dataframe[0].value)==2
@@ -81,6 +90,7 @@ def test_best_bets_defaults_and_filters_never_train(setup_pages):
 def test_explicit_training_refresh_and_failure_preserve_results(setup_pages,monkeypatch):
     _,calls=setup_pages
     page=AppTest.from_file(str(ROOT/"app/pages/best_bets.py"),default_timeout=20).run()
+    widget(page.selectbox, "Forecast model").select("Saved betting classifiers").run()
     widget(page.button,"Run analysis").click().run()
     assert calls==[(2026,True)] and not page.exception
     widget(page.button,"Reload current odds").click().run()
@@ -102,6 +112,8 @@ def test_history_filters_do_not_reselect_another_book(setup_pages):
     data["candidates"].loc[moneyline,["american","baseline","edge_pp","classification"]]=[150,.4,16,"Very strong"]
     page=AppTest.from_file(str(ROOT/"app/pages/betting_history.py"),default_timeout=20).run()
     assert not page.exception
+    assert widget(page.selectbox, "Forecast model").value == "BG.2027.Ridge"
+    widget(page.selectbox, "Forecast model").select("Archived betting classifiers").run()
     assert [tab.label for tab in page.tabs]==["Classification performance","Graded picks","Classification timeline"]
     table=next(element.value for element in page.dataframe if "snapshot_age_hours" in element.value)
     assert len(table)==8
@@ -122,10 +134,12 @@ def test_missing_snapshots_and_missing_key_are_clear(setup_pages,monkeypatch):
     monkeypatch.setattr(betting,"can_refresh",lambda:False)
     page=AppTest.from_file(str(ROOT/"app/pages/best_bets.py"),default_timeout=20).run()
     assert not page.exception
+    widget(page.selectbox, "Forecast model").select("Saved betting classifiers").run()
     assert widget(page.button,"Run analysis").disabled
     assert any("No classified" in message.value for message in page.info)
     page=AppTest.from_file(str(ROOT/"app/pages/betting_history.py"),default_timeout=20).run()
     assert not page.exception
+    widget(page.selectbox, "Forecast model").select("Archived betting classifiers").run()
     assert any("No saved pregame" in message.value for message in page.info)
 
 
@@ -138,6 +152,7 @@ def test_history_keeps_timeline_when_latest_collection_has_no_quotes(setup_pages
     data["scopes"]=pd.concat([data["scopes"],latest],ignore_index=True)
     page=AppTest.from_file(str(ROOT/"app/pages/betting_history.py"),default_timeout=20).run()
     assert not page.exception
+    widget(page.selectbox, "Forecast model").select("Archived betting classifiers").run()
     assert widget(page.selectbox,"Timeline game").value=="1"
     assert len(page.dataframe[-1].value)>0
     assert any(metric.label=="Forecasts in this view" and metric.value=="0" for metric in page.metric)
@@ -210,4 +225,22 @@ def test_scoring_runtime_failure_is_not_reported_as_database_failure(setup_pages
     monkeypatch.setattr(betting, 'load_current_data', failed_load)
     page = AppTest.from_file(str(ROOT/'app/pages/best_bets.py'), default_timeout=20).run()
     assert not page.exception
+    widget(page.selectbox, "Forecast model").select("Saved betting classifiers").run()
     assert any('Current odds loaded, but the model runtime could not start' in item.value for item in page.error)
+
+
+def test_ridge_comparison_uses_the_selected_side_for_both_market_types():
+    games = pd.DataFrame([
+        dict(game_id="001", home_team="Home", away_team="Away", home_spread=-7.0,
+             home_win_probability=.7),
+    ])
+    quotes = pd.DataFrame([
+        dict(game_id="001", side="away", market="spread", provider="Book", handicap=8.5, american=None),
+        dict(game_id="001", side="away", market="moneyline", provider="Book", handicap=None, american=300),
+    ])
+    result = betting.compare_ridge_quotes(games, quotes).set_index("market")
+    assert result.loc["spread", "model_spread"] == 7
+    assert result.loc["spread", "spread_gap"] == 1.5
+    assert result.loc["moneyline", "win_pct"] == pytest.approx(30)
+    assert result.loc["moneyline", "break_even_pct"] == pytest.approx(25)
+    assert result.loc["moneyline", "win_edge_pp"] == pytest.approx(5)

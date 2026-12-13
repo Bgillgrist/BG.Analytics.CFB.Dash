@@ -314,3 +314,15 @@ database cache; fitting and feature preparation occur only on explicit actions.
 Focused checks:
 `python -m pytest tests/test_predictive_performance.py tests/test_model_builder.py tests/test_model_pages.py -q`.
 Tests use synthetic inputs and fit real small models without database access.
+
+
+### Main forecast defaults
+
+Schedule Analysis, Single Team Projections, and Team Rankings prefer
+`BG.2027.Ridge` game rows and retain legacy FCS rows from the same snapshot.
+Saved pregame forecasts and reconstructed backfills are distinguished. The
+season and power-rating views prefer snapshots tied to the Ridge game model.
+Predictive Performance defaults to Ridge and keeps saved forecasts separate
+from historical research. Best Bets compares Ridge spreads and straight-up
+probabilities with current sportsbook quotes. Saved betting classifier runs
+remain available from the archive mode.

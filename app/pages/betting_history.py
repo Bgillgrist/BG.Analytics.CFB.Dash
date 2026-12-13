@@ -2,6 +2,7 @@
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from utils.forecast_defaults import DEFAULT_GAME_MODEL
 
 try:
     from utils import betting
@@ -13,6 +14,9 @@ except ModuleNotFoundError:
 st.markdown('<div style="color:#64748b;font-size:.8rem;letter-spacing:.12em">MODEL PERFORMANCE / BETTING HISTORY</div>', unsafe_allow_html=True)
 st.title("Betting History")
 st.caption("Each game, model, and market is graded once using its last saved pregame classification and exact line.")
+if st.selectbox("Forecast model", [DEFAULT_GAME_MODEL, "Archived betting classifiers"]) == DEFAULT_GAME_MODEL:
+    st.info("Ridge has game forecasts and current sportsbook comparisons. Saved Ridge betting picks are not available.")
+    st.stop()
 
 try:
     seasons = betting.load_seasons()
