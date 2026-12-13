@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+from utils.cfbd_pickem import cfbd_pickem_export
 from utils.forecast_defaults import DEFAULT_GAME_MODEL, game_prediction_cte
 from utils.db import read_df
 from utils.conquest_slide_runtime import load_slide_helpers
@@ -1575,6 +1576,23 @@ st.dataframe(
     use_container_width=True,
     height=455,
 )
+
+pickem_picks = cfbd_pickem_export(schedule, now=pd.Timestamp.now(tz="UTC"))
+st.download_button(
+    "Download CFBD Pick’em CSV",
+    data=pickem_picks.to_csv(index=False, lineterminator="\n"),
+    file_name=f"cfbd-pickem-{selected_season}-{DEFAULT_GAME_MODEL}.csv",
+    mime="text/csv",
+    disabled=pickem_picks.empty,
+)
+if pickem_picks.empty:
+    st.caption(f"No upcoming {selected_season} games with a kickoff time and a saved {DEFAULT_GAME_MODEL} spread.")
+else:
+    st.caption(
+        f"{len(pickem_picks)} upcoming {selected_season} games with {DEFAULT_GAME_MODEL} spreads across all weeks "
+        "and conferences. Paste the file contents into Current Picks → CSV Import on CFBD. "
+        "CFBD clears omitted picks, so keep any manual picks you want to preserve in the pasted CSV."
+    )
 
 st.markdown('<div class="panel-title">Weekly Award Candidates</div>', unsafe_allow_html=True)
 bg_team_of_week = st.text_input("BG.Analytics Team of the Week", value="", key=f"bg_team_of_week_{selected_season}")
