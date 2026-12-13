@@ -322,7 +322,7 @@ Schedule Analysis, Single Team Projections, and Team Rankings prefer
 `BG.2027.Ridge` game rows and retain legacy FCS rows from the same snapshot.
 Saved pregame forecasts and reconstructed backfills are distinguished. The
 season and power-rating views prefer snapshots tied to the Ridge game model.
-Predictive Performance defaults to Ridge and keeps saved forecasts separate
-from historical research. Best Bets compares Ridge spreads and straight-up
+Predictive Performance defaults to Ridge and opens the historical research
+view when there are backtests to grade and no eligible saved games to grade. Best Bets compares Ridge spreads and straight-up
 probabilities with current sportsbook quotes. Saved betting classifier runs
 remain available from the archive mode.

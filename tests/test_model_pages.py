@@ -74,6 +74,30 @@ def test_performance_tabs_filters_research_and_downloads(sources):
     assert sources == []
 
 
+def test_performance_automatically_shows_backfill_when_live_games_are_unplayed(sources, monkeypatch):
+    model = "BG.2027.Ridge"
+    games = pd.DataFrame([
+        game(),
+        game("002", kickoff="2025-09-13T16:00Z", completed=False, homepoints=None, awaypoints=None),
+    ])
+    forecasts = pd.DataFrame([
+        forecast("live", game_id="002", model_version=model),
+        forecast("backfill", run_type="backfill", model_version=model,
+                 forecast_completed_at="2026-01-01T08:00Z"),
+    ])
+    monkeypatch.setattr(model_data, "load_performance", lambda seasons: (games, forecasts))
+    page = AppTest.from_file(str(ROOT / "app/pages/predictive_performance.py"), default_timeout=30).run()
+    assert not page.exception
+    assert widget(page.selectbox, "Forecast source").value == "Automatic"
+    assert any("Showing Historical research" in item.value for item in page.info)
+    assert any(metric.label == "Graded forecasts" and metric.value == "1" for metric in page.metric)
+
+    widget(page.selectbox, "Forecast source").select("Saved pregame").run()
+    assert not page.exception
+    assert any(metric.label == "Graded forecasts" and metric.value == "0" for metric in page.metric)
+    assert not any("Showing Historical research" in item.value for item in page.info)
+
+
 def test_performance_empty_seasons_and_missing_sources_are_clear(sources, monkeypatch):
     page = AppTest.from_file(str(ROOT / "app/pages/predictive_performance.py"), default_timeout=30).run()
     widget(page.multiselect, "Seasons").set_value([]).run()

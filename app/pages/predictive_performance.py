@@ -25,16 +25,14 @@ played = available.loc[available.games.gt(available.unfinished)]
 default_season = int((played if not played.empty else available).iloc[0].season)
 first, second, third = st.columns(3)
 seasons = first.multiselect("Seasons", available.season.astype(int).tolist(), default=[default_season])
-source = second.selectbox("Forecast source", ["Saved pregame", "Historical research"])
+source_choice = second.selectbox(
+    "Forecast source", ["Automatic", "Saved pregame", "Historical research"],
+    help="Automatic uses saved pregame results when available, otherwise historical research.",
+)
 horizon = third.selectbox("Forecast cutoff", [0, 24, 168], format_func={0: "Before kickoff", 24: "24 hours before", 168: "Seven days before"}.get)
 if not seasons:
     st.info("Select at least one season.")
     st.stop()
-if source == "Historical research":
-    st.warning("Historical research uses existing backfills and their intended as-of dates. These were recreated later and are separate from the saved pregame track record. Source revisions and historical odds timing are unverified.")
-else:
-    st.caption("One successful manual/nightly forecast per game, saved strictly before the selected cutoff. "
-               "Missing or TBD kickoff times cannot establish pregame eligibility. Current corrected final scores are used.")
 try:
     games, forecasts = model_data.load_performance(seasons)
     available_versions = forecasts.get("model_version", pd.Series(dtype=str))
@@ -42,15 +40,34 @@ try:
     selected_model = st.selectbox("Forecast model", [DEFAULT_GAME_MODEL, "All versions", *other_versions])
     selected_forecasts = (forecasts if selected_model == "All versions"
                           else forecasts.loc[available_versions.eq(selected_model)])
-    audit = select_forecasts(games, selected_forecasts, source, horizon)
+    if source_choice == "Automatic":
+        source = "Saved pregame"
+        audit = select_forecasts(games, selected_forecasts, source, horizon)
+        if not audit.evaluation_status.eq("Graded").any():
+            research = select_forecasts(games, selected_forecasts, "Historical research", horizon)
+            if research.evaluation_status.eq("Graded").any():
+                source, audit = "Historical research", research
+    else:
+        source = source_choice
+        audit = select_forecasts(games, selected_forecasts, source, horizon)
 except Exception:
     st.error("Prediction snapshots could not be prepared. Check the database connection and prediction tables, then try again.")
     st.stop()
 if audit.empty:
     st.info("No FBS-vs-FBS games match these seasons.")
     st.stop()
-if selected_model == DEFAULT_GAME_MODEL and not audit.eligible_forecast.any() and source == "Saved pregame":
-    st.info("No Ridge forecasts meet this saved-pregame cutoff. Historical research shows the separate Ridge backfill.")
+if source == "Historical research":
+    if source_choice == "Automatic":
+        st.info("Showing Historical research because no completed games have eligible saved pregame forecasts at this cutoff.")
+    st.warning("Historical research uses forecasts that were recreated later. These results are reported separately from the saved pregame record.")
+else:
+    st.caption("One successful manual/nightly forecast per game, saved strictly before the selected cutoff. "
+               "Missing or TBD kickoff times cannot establish eligibility. Current corrected final scores are used.")
+    if not audit.evaluation_status.eq("Graded").any():
+        st.info("No completed games have eligible saved pregame forecasts for this model and cutoff. "
+                "Select Historical research to see available backfills.")
+if selected_model == DEFAULT_GAME_MODEL:
+    st.caption("Ridge predicts winners and scoring margins. Game totals are blank.")
 
 first, second, third = st.columns(3)
 teams = first.multiselect("Teams", sorted(set(audit.home_team.dropna()) | set(audit.away_team.dropna())))
