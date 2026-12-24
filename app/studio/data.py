@@ -1,0 +1,288 @@
+"""Build plain, reproducible studio inputs from saved model runs."""
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+from sqlalchemy import text
+from utils.forecast_defaults import model_preference_sql
+import requests
+
+ET = ZoneInfo("America/New_York")
+METRICS = ("ppa", "successrate", "explosiveness")
+
+
+def rows(conn, sql, **params):
+    return [dict(row) for row in conn.execute(text(sql), params).mappings()]
+
+
+def by_team(items):
+    return {r["team"]: r for r in items}
+
+
+def ranks(items, key, lower=False):
+    ordered = sorted((r[key], r["team"]) for r in items if r.get(key) is not None)
+    if not lower:
+        ordered.reverse()
+    result = {}
+    for i, (value, team) in enumerate(ordered):
+        if not i or value != ordered[i - 1][0]:
+            rank = i + 1
+        result[team] = rank
+    return result
+
+
+def summarize(row):
+    dist = [row.get(f"probability_{i}_wins") for i in range(14)]
+    if dist[1] is None:
+        dist[1] = row.get("probability_1_win")
+    if any(v is None or not 0 <= v <= 1 for v in dist) or abs(sum(dist) - 1) > 0.001:
+        raise ValueError("Missing or incomplete season win distribution")
+    n = round(row["projected_wins"] + row["projected_losses"])
+    wins = dist.index(max(dist))
+    if wins > n or not 1 <= n <= 13:
+        raise ValueError("Invalid season length")
+    return dict(
+        record=f"{wins}–{n-wins}",
+        expected=sum(i * v for i, v in enumerate(dist)),
+        eight=sum(dist[8:]),
+        title=row.get("conference_champion_prob")
+        if row.get("conference") and "independent" not in row["conference"].lower()
+        else None,
+        dist=dist[: n + 1],
+    )
+
+
+def snapshot(conn, season, start, end, live=False):
+    # Use separate successful versions: unchanged ETL runs may be marked duplicate.
+    out = {}
+    for kind, table in [
+        ("team_rating", "team_ratings"),
+        ("season_prediction", "season_predictions_full"),
+        ("game_prediction", "game_predictions_full"),
+    ]:
+        rid = kind + "_run_id"
+        if live:
+            status = rows(
+                conn,
+                f"""SELECT status FROM public.{kind}_runs
+                WHERE season=:season AND run_type IN ('manual','nightly')
+                ORDER BY created_at DESC LIMIT 1""",
+                season=season,
+            )
+            if status and status[0]["status"] not in ("success", "duplicate"):
+                raise ValueError(
+                    f"Latest {kind} job is incomplete. Retry after a successful update."
+                )
+        priority = model_preference_sql("model_version", derived=True)
+        found = rows(
+            conn,
+            f"""SELECT {rid},model_version,completed_at FROM public.{kind}_runs
+            WHERE season=:season AND status='success' AND run_type IN ('manual','nightly')
+            AND completed_at < :end AND completed_at >= :start
+            ORDER BY {priority},completed_at DESC LIMIT 1""",
+            season=season,
+            start=start,
+            end=end,
+        )
+        if not found:
+            continue
+        run = found[0]
+        out[kind] = rows(
+            conn, f"SELECT * FROM public.{table} WHERE {rid}=:rid", rid=run[rid]
+        )
+        out[kind + "_source"] = (
+            str(run["model_version"])
+            + " / "
+            + str(run["completed_at"])
+            + " / "
+            + str(run[rid])
+        )
+    return out
+
+
+def read_inputs(conn, season, now):
+    today = now.date()
+    sunday = today - timedelta(days=(today.weekday() + 1) % 7)
+    boundary = datetime.combine(sunday, datetime.min.time(), tzinfo=ET)
+    current = snapshot(
+        conn, season, datetime(season - 1, 1, 1, tzinfo=ET), now, live=True
+    )
+    previous = snapshot(conn, season, boundary - timedelta(days=7), boundary)
+    if not current.get("team_rating"):
+        raise ValueError("No successful ratings snapshot for this season.")
+    games = rows(
+        conn,
+        """SELECT g.*,to_jsonb(v) AS location FROM public.game_data g
+      LEFT JOIN public.venue_map v ON v."Id"::text=g.venueid::text
+      WHERE g.season=:s AND lower(coalesce(g.seasontype,'regular'))='regular' ORDER BY g.startdate,g.id""",
+        s=season,
+    )
+    assets = {str(x["Id"]): x for x in rows(conn, "SELECT * FROM public.team_map")}
+    stats = rows(
+        conn,
+        "SELECT * FROM public.team_advanced_season_stats WHERE season IN (:s,:p)",
+        s=season,
+        p=season - 1,
+    )
+    result = assemble(season, current, previous, games, assets, stats, sunday)
+    result["as_of"] = now.isoformat()
+    return result
+
+
+def assemble(season, current, previous, games, assets, stats, sunday):
+    old = by_team(previous.get("team_rating", []))
+    sims = by_team(current.get("season_prediction", []))
+    prev = by_team(previous.get("season_prediction", []))
+    ratings = by_team(current["team_rating"])
+    sos = ranks([r for t, r in sims.items() if t in ratings], "strength_of_schedule")
+    advanced = {}
+    for year in [season - 1, season]:
+        pool = [r for r in stats if r["season"] == year and r["team"] in ratings]
+        advanced[year] = {
+            side: [
+                ranks(
+                    [r for r in pool if r.get(side + "_plays", 0)],
+                    side + "_" + m,
+                    side == "defense",
+                )
+                for m in METRICS
+            ]
+            for side in ("offense", "defense")
+        }
+    forecasts = {str(x["gameid"]): x for x in current.get("game_prediction", [])}
+    teams = {}
+    schedule = {}
+    for g in games:
+        if g.get("cancelled") or g.get("postponed"):
+            continue
+        gid = str(g["id"])
+        p = forecasts.get(gid, {})
+        h, a = g["hometeam"], g["awayteam"]
+        if p and (p.get("home_team", h) != h or p.get("away_team", a) != a):
+            p = {}
+        if not h or not a:
+            continue
+        dt = g.get("startdate")
+        if dt:
+            dt = dt.astimezone(ET)
+        loc = {str(k).lower(): v for k, v in (g.get("location") or {}).items()}
+        final = bool(g["completed"])
+        game = dict(
+            id=gid,
+            home=h,
+            away=a,
+            week=g["week"],
+            final=final,
+            neutral=g.get("neutralsite"),
+            kickoff=dt.isoformat() if dt else "",
+            tbd=g.get("starttimetbd"),
+            venue=g.get("venue") or loc.get("name"),
+            city=loc.get("city"),
+            state=loc.get("state"),
+            prob=p.get("homewinprob"),
+            spread=p.get("homespread"),
+        )
+        schedule[gid] = game
+        for side, name, other, sign in [("home", h, a, 1), ("away", a, h, -1)]:
+            tm = assets.get(str(g[side + "id"]), {})
+            t = teams.setdefault(
+                name,
+                dict(
+                    name=name,
+                    color=tm.get("Color"),
+                    logo=tm.get("Logo") or tm.get("Logo_Dark"),
+                    abbr=tm.get("Abbreviation") or name[:4].upper(),
+                    games=[],
+                    wins=0,
+                    losses=0,
+                ),
+            )
+            margin = None
+            if final:
+                if None in (g["homepoints"], g["awaypoints"]):
+                    raise ValueError("Missing final score: " + gid)
+                margin = sign * (g["homepoints"] - g["awaypoints"])
+                t["wins"] += int(margin > 0)
+                t["losses"] += int(margin < 0)
+            elif game["spread"] is not None:
+                margin = -sign * game["spread"]
+            t["games"].append(
+                dict(
+                    id=gid,
+                    opp=other,
+                    final=final,
+                    margin=margin,
+                    prob=None
+                    if game["prob"] is None
+                    else game["prob"]
+                    if sign == 1
+                    else 1 - game["prob"],
+                )
+            )
+    for name, t in teams.items():
+        r = ratings.get(name, {})
+        sim = sims.get(name, {})
+        conf = sim.get("conference") or r.get("conference") or ""
+        rank = r.get("rank")
+        year = season if any(g["final"] for g in t["games"]) else season - 1
+        t.update(
+            rank=rank,
+            power=r.get("power_rating"),
+            conf=conf,
+            sos=sos.get(name),
+            prior=old.get(name, {}).get("rank"),
+            statyear=year,
+            actual=f"{t['wins']}–{t['losses']}",
+            cr=1
+            + sum(
+                1
+                for n, v in ratings.items()
+                if sims.get(n, {}).get("conference") == conf and v["rank"] < rank
+            )
+            if rank and conf and "independent" not in conf.lower()
+            else None,
+            stats={
+                side: [m.get(name) for m in values]
+                for side, values in advanced[year].items()
+            },
+        )
+        if sim:
+            try:
+                t["sim"] = summarize(sim)
+            except (ValueError, TypeError, KeyError):
+                pass
+        if name in prev:
+            try:
+                t["old"] = summarize(prev[name])
+            except (ValueError, TypeError, KeyError):
+                pass
+    if any(t["rank"] and t["power"] is None for t in teams.values()):
+        raise ValueError("Incomplete power ratings")
+    return dict(
+        season=season,
+        edition=str(sunday),
+        teams=teams,
+        games=schedule,
+        sources={k: v for k, v in current.items() if k.endswith("_source")},
+    )
+
+
+def media(season, key):
+    if not key:
+        return {}
+    resp = requests.get(
+        "https://api.collegefootballdata.com/games/media",
+        params={"year": season},
+        headers={"Authorization": "Bearer " + key},
+        timeout=12,
+    )
+    resp.raise_for_status()
+    result = {}
+    for item in resp.json():
+        if str(item.get("mediaType", "")).lower() in (
+            "tv",
+            "web",
+            "streaming",
+        ) and item.get("outlet"):
+            result.setdefault(str(item.get("id") or item.get("gameId")), []).append(
+                item["outlet"]
+            )
+    return {k: " / ".join(dict.fromkeys(v)) for k, v in result.items()}

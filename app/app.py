@@ -1,6 +1,7 @@
 import streamlit as st
 import base64
 from pathlib import Path
+from studio.access import register
 
 st.set_page_config(page_title="BG.Analytics CFB", layout="wide")
 
@@ -115,6 +116,8 @@ with st.sidebar:
         "</div>",
         unsafe_allow_html=True
     )
+
+register(pages)
 
 pg = st.navigation(pages)  # sidebar buckets
 pg.run()

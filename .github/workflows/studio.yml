@@ -1,0 +1,26 @@
+name: Prepare Instagram drafts
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-generation
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: vars.STUDIO_WORKER == 'enabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install Pillow SQLAlchemy 'psycopg[binary]' requests
+      - run: python -m studio.service
+        env:
+          PYTHONPATH: app
+          STUDIO_DATABASE_URL: ${{ secrets.STUDIO_DATABASE_URL }}
+          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
