@@ -258,7 +258,7 @@ def test_public_generator(monkeypatch):
     d = sample()
     d["as_of"] = now.isoformat()
     d["games"]["1"]["kickoff"] = "2099-01-01T00:00:00-05:00"
-    monkeypatch.setattr(service, "load", lambda *_: d)
+    monkeypatch.setattr(service, "load", lambda *_, **kwargs: d)
     monkeypatch.setattr(
         store, "init", lambda *_: pytest.fail("public page opened owner storage")
     )

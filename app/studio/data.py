@@ -98,24 +98,32 @@ def snapshot(conn, season, start, end, live=False):
     return out
 
 
-def read_inputs(conn, season, now):
+def read_inputs(conn, season, now, *, live=True):
     today = now.date()
     sunday = today - timedelta(days=(today.weekday() + 1) % 7)
     boundary = datetime.combine(sunday, datetime.min.time(), tzinfo=ET)
     current = snapshot(
-        conn, season, datetime(season - 1, 1, 1, tzinfo=ET), now, live=True
+        conn, season, datetime(season - 1, 1, 1, tzinfo=ET), now, live=live
     )
     previous = snapshot(conn, season, boundary - timedelta(days=7), boundary)
     if not current.get("team_rating"):
         raise ValueError("No successful ratings snapshot for this season.")
     games = rows(
         conn,
-        """SELECT g.*,to_jsonb(v) AS location FROM public.game_data g
-      LEFT JOIN public.venue_map v ON v."Id"::text=g.venueid::text
-      WHERE g.season=:s AND lower(coalesce(g.seasontype,'regular'))='regular' ORDER BY g.startdate,g.id""",
+        """SELECT g.* FROM public.game_data g
+      WHERE g.season=:s ORDER BY g.startdate,g.id""",
         s=season,
     )
-    assets = {str(x["Id"]): x for x in rows(conn, "SELECT * FROM public.team_map")}
+    venues = {
+        str(x.get("Id", x.get("id"))): x
+        for x in rows(conn, "SELECT * FROM public.venue_map")
+    }
+    for g in games:
+        g["location"] = venues.get(str(g.get("venueid")))
+    assets = {
+        str(x.get("Id", x.get("id"))): x
+        for x in rows(conn, "SELECT * FROM public.team_map")
+    }
     stats = rows(
         conn,
         "SELECT * FROM public.team_advanced_season_stats WHERE season IN (:s,:p)",
@@ -162,9 +170,13 @@ def assemble(season, current, previous, games, assets, stats, sunday):
             continue
         dt = g.get("startdate")
         if dt:
+            if isinstance(dt, str):
+                dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
             dt = dt.astimezone(ET)
         loc = {str(k).lower(): v for k, v in (g.get("location") or {}).items()}
         final = bool(g["completed"])
+        if final and None in (g.get("homepoints"), g.get("awaypoints")):
+            continue
         game = dict(
             id=gid,
             home=h,
@@ -195,10 +207,10 @@ def assemble(season, current, previous, games, assets, stats, sunday):
                     losses=0,
                 ),
             )
+            if (g.get("seasontype") or "regular").lower() != "regular":
+                continue
             margin = None
             if final:
-                if None in (g["homepoints"], g["awaypoints"]):
-                    raise ValueError("Missing final score: " + gid)
                 margin = sign * (g["homepoints"] - g["awaypoints"])
                 t["wins"] += int(margin > 0)
                 t["losses"] += int(margin < 0)
@@ -225,7 +237,9 @@ def assemble(season, current, previous, games, assets, stats, sunday):
         year = season if any(g["final"] for g in t["games"]) else season - 1
         t.update(
             rank=rank,
-            power=r.get("power_rating"),
+            power=r.get("power_rating")
+            if r.get("power_rating") is not None
+            else r.get("team_rating"),
             conf=conf,
             sos=sos.get(name),
             prior=old.get(name, {}).get("rank"),

@@ -12,7 +12,7 @@ from utils.db import get_engine, read_df
 
 @st.cache_data(ttl=300, max_entries=4, show_spinner=False)
 def forecasts(season):
-    return load(get_engine(), season)
+    return load(get_engine(), int(season), live=False)
 
 
 def main():
@@ -35,9 +35,27 @@ def main():
         season = st.selectbox("Season", seasons)
         with st.spinner("Loading model results…"):
             data = forecasts(season)
-    except (SQLAlchemyError, RuntimeError, ValueError, KeyError, TypeError):
+    except (
+        SQLAlchemyError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as exc:
+        import traceback
+
+        frames = [
+            f
+            for f in traceback.extract_tb(exc.__traceback__)
+            if f.filename.endswith(("data.py", "service.py", "studio_public.py"))
+        ]
+        code = (
+            getattr(getattr(exc, "orig", None), "sqlstate", None) or type(exc).__name__
+        )
+        location = " / ".join(str(f.lineno) for f in frames[-3:])
         st.warning(
-            "Forecasts are unavailable or still updating. Please try again later."
+            f"Forecasts are unavailable. Please try again later. Reference {code} · {location}"
         )
         return
 

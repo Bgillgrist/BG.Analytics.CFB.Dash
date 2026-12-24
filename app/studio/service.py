@@ -94,12 +94,13 @@ def options(data, config, now):
     return sorted(items)
 
 
-def load(engine, season):
+def load(engine, season, *, live=True):
     with engine.connect() as conn:
         return read_inputs(
             conn.execution_options(isolation_level="REPEATABLE READ"),
             season,
             datetime.now(ET),
+            live=live,
         )
 
 
