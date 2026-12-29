@@ -349,3 +349,39 @@ def test_postseason_schedule(tmp_path):
     assert build()["teams"]["Home"]["sim"]["expected"] is None
     fixtures[-1]["completed"] = True
     assert build()["teams"]["Home"]["sim"]["record"] == "12–2"
+
+
+def test_postseason_outlook_switch(monkeypatch):
+    d = sample()
+    team = d["teams"]["South Carolina"]
+    games = team["games"]
+    games.append(dict(opp="Utah", final=False, postseason=True, prob=.73, margin=6.5))
+    labels = []
+    original = art.Slide.txt
+
+    def capture(self, x, y, v, *args, **kwargs):
+        labels.append(str(v))
+        original(self, x, y, v, *args, **kwargs)
+
+    monkeypatch.setattr(art.Slide, "txt", capture)
+
+    def render():
+        labels.clear()
+        assert len(art.outlook(d, team["name"])) == 3
+
+    render()
+    assert "8+ REGULAR-SEASON WINS" in labels
+    for g in games[:-1]:
+        g.update(final=True, margin=7)
+    render()
+    assert {"NEXT OPPONENT", "UTAH", "73.0%", "-6.5"} <= set(labels)
+    assert not any("CHAMPION" in v or "regular-season wins" in v.lower() for v in labels)
+    games[-1].update(margin=-4)
+    render()
+    assert "+4.0" in labels
+    games[-1].update(margin=None, prob=None)
+    render()
+    assert "TBD" in labels
+    games[-1].update(final=True, margin=3)
+    render()
+    assert "No upcoming game scheduled" in labels

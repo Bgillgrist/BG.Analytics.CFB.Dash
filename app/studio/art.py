@@ -402,19 +402,44 @@ def outlook(data, name):
                 s.txt(65, y, metric, 34, anchor="lm")
             n = t["stats"][side][i]
             s.txt(x, y, number(n), 39, tint(n))
-    for i, (head, v) in enumerate(
-        [
-            (f"{sim['target']}+ REGULAR-SEASON WINS", sim["probability"]),
-            ((t["conf"] or "CONFERENCE").upper() + " CHAMPION", sim["title"]),
-        ]
-    ):
-        x = 42 + 504 * i
-        s.box(x, 1060, 504, 158, c)
-        s.txt(x + 246, 1100, head, 31, fg, 455)
-        s.txt(x + 246, 1165, pct(v), 61, fg)
+    regular_done = all(g["final"] or g.get("postseason") for g in games)
+    nxt = next((g for g in games if not g["final"]), None)
+    if regular_done:
+        s.box(42, 1060, 996, 158, c)
+        if nxt:
+            margin = nxt["margin"]
+            spread = "TBD" if margin is None else signed(-margin) if margin else "EVEN"
+            for x, width, head, value in [
+                (250, 390, "NEXT OPPONENT", nxt["opp"].upper()),
+                (
+                    594,
+                    240,
+                    "WIN PROBABILITY",
+                    pct(nxt["prob"]) if nxt["prob"] is not None else "TBD",
+                ),
+                (876, 288, "PROJECTED SPREAD", spread),
+            ]:
+                s.txt(x, 1098, head, 31, fg, width)
+                s.txt(x, 1162, value, 60, fg, width, "mm", True)
+        else:
+            s.txt(540, 1100, "REGULAR SEASON COMPLETE", 31, fg)
+            s.txt(540, 1162, "No upcoming game scheduled", 53, fg)
+    else:
+        for i, (head, v) in enumerate(
+            [
+                (f"{sim['target']}+ REGULAR-SEASON WINS", sim["probability"]),
+                ((t["conf"] or "CONFERENCE").upper() + " CHAMPION", sim["title"]),
+            ]
+        ):
+            x = 42 + 504 * i
+            s.box(x, 1060, 504, 158, c)
+            s.txt(x + 246, 1100, head, 31, fg, 455)
+            s.txt(x + 246, 1165, pct(v), 61, fg)
     if any(n is None for a in t["stats"].values() for n in a):
         s.txt(540, 1262, "—   National ranking pending", 28)
-    elif sim["target"] == 8 and season >= 2027 and len(games) == 12:
+    elif (
+        not regular_done and sim["target"] == 8 and season >= 2027 and len(games) == 12
+    ):
         s.txt(
             540,
             1262,
@@ -483,8 +508,42 @@ def outlook(data, name):
         )
     s.footer("FULL SCHEDULE     2 / 3" if post else "REGULAR SEASON     2 / 3")
     slides.append(s.png())
-    s = page("WHAT CHANGED?" if done else "PROJECTED WINS")
-    if done:
+    if regular_done:
+        s = page("POSTSEASON MATCHUP" if nxt else "SEASON RECAP")
+        opponent = data["teams"][nxt["opp"]] if nxt else None
+        if opponent:
+            s.txt(621, 359, t["abbr"], 38, MUTED, 235)
+            s.txt(892, 359, opponent["abbr"], 38, MUTED, 235)
+            rows = [
+                ("National rank", number(t["rank"]), number(opponent["rank"])),
+                ("Record", t["actual"], opponent["actual"]),
+                (
+                    "Offensive PPA / play rank",
+                    number(t["stats"]["offense"][0]),
+                    number(opponent["stats"]["offense"][0]),
+                ),
+                (
+                    "Defensive PPA / play rank",
+                    number(t["stats"]["defense"][0]),
+                    number(opponent["stats"]["defense"][0]),
+                ),
+            ]
+        else:
+            rows = [
+                ("National rank", "", number(t["rank"])),
+                ("Record", "", t["actual"]),
+                ("Games played", "", len(done)),
+                ("Average margin", "", signed(sum(done) / len(done))),
+            ]
+        for i, (title, left, right) in enumerate(rows):
+            y = 466 + i * 126
+            s.rule(y - 59)
+            s.txt(70, y, title, 38, w=420, anchor="lm")
+            s.txt(621, y, left, 45, w=232)
+            s.txt(892, y, right, 45, w=232)
+    else:
+        s = page("WHAT CHANGED?" if done else "PROJECTED WINS")
+    if not regular_done and done:
         prev = t.get("old", {})
         if post:
             # Previous season totals omit bowls. Avoid comparing different schedules.
@@ -518,7 +577,7 @@ def outlook(data, name):
                 47,
                 GREEN if delta > 0 else RED if delta < 0 else NAVY,
             )
-    elif sim["dist"]:
+    elif not regular_done and sim["dist"]:
         s.txt(540, 369, "PROBABILITY BY FINAL WIN TOTAL", 34, MUTED)
         step = 990 / len(sim["dist"])
         for i, v in enumerate(sim["dist"]):
@@ -528,9 +587,8 @@ def outlook(data, name):
                 s.box(x - 23, 851 - h, 46, h, c)
             s.txt(x, 816 - h, f"{v:.0%}", 24, w=step - 2)
             s.txt(x, 892, i, 27)
-    else:
+    elif not regular_done:
         s.txt(540, 540, "Waiting for game forecasts", 42)
-    nxt = next((g for g in games if not g["final"]), None)
     s.box(48, 962, 984, 279, c)
     if nxt:
         s.txt(
@@ -543,7 +601,15 @@ def outlook(data, name):
             914,
         )
         s.txt(540, 1120, pct(nxt["prob"]) + " WIN CHANCE", 65, fg, 910)
-        s.txt(540, 1198, "Projected margin   " + signed(nxt["margin"]), 34, fg)
+        s.txt(
+            540,
+            1198,
+            "Projected spread   " + spread
+            if regular_done
+            else "Projected margin   " + signed(nxt["margin"]),
+            34,
+            fg,
+        )
     else:
         s.txt(
             540,
