@@ -5,7 +5,7 @@ from zipfile import ZipFile
 
 import streamlit as st
 from sqlalchemy.exc import SQLAlchemyError
-from studio.data import ET
+from studio.data import game_label, ET
 from studio.service import GAME, TEAM, TOP, load, render, started
 from utils.db import get_engine, read_df
 
@@ -74,7 +74,7 @@ def main():
     if kind == GAME:
         now = datetime.now(ET)
         games = {
-            gid: f"Week {g['week']} · {g['away']} vs {g['home']}"
+            gid: f"{game_label(g)} · {g['away']} vs {g['home']}"
             for gid, g in data["games"].items()
             if not g["final"]
             and not started(g, now)

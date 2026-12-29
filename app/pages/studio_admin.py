@@ -12,7 +12,7 @@ import pandas as pd
 import requests
 from sqlalchemy import create_engine, select
 from studio import store
-from studio.data import ET, media
+from studio.data import game_label, ET, media
 from studio.service import load, options, generate, TOP, TEAM, GAME, RULES, FLAGS
 
 
@@ -257,7 +257,7 @@ def workspace(engine):
         st.json(data["sources"])
     teams = sorted(n for n, t in data["teams"].items() if t["rank"])
     games = {
-        k: f"{g['away']} vs {g['home']} · W{g['week']} · ID {k}"
+        k: f"{g['away']} vs {g['home']} · {game_label(g)} · ID {k}"
         for k, g in data["games"].items()
         if not g["final"]
     }

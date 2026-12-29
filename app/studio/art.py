@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 from datetime import datetime
 from PIL import Image, ImageDraw, ImageFont, ImageColor
 import requests
+from .data import game_label
 
 ROOT = Path(__file__).resolve().parent
 NAVY = "#081525"
@@ -77,7 +78,13 @@ def image(url):
     if url == "brand":
         im = Image.open(ROOT.parent / "assets/logo_color.PNG")
     else:
+        url = url.strip()
+        if url.startswith("//"):
+            url = "https:" + url
         parsed = urlparse(url)
+        if parsed.scheme == "http":
+            parsed = parsed._replace(scheme="https")
+            url = parsed.geturl()
         if parsed.scheme != "https" or parsed.hostname not in {
             "a.espncdn.com",
             "a1.espncdn.com",
@@ -121,7 +128,11 @@ class Slide:
     def badge(self, t, x, y, r):
         if t:
             self.d.ellipse((x - r, y - r, x + r, y + r), WHITE)
-        src = image(str(t.get("logo") or "")) if t else image("brand")
+        src = image("brand") if not t else (
+            image(str(t.get("logo") or ""))
+            or image(str(t.get("espn_logo") or ""))
+            or image(str(t.get("alternate_logo") or ""))
+        )
         if src is None:
             self.txt(x, y, t["abbr"], r, NAVY, 1.8 * r)
             return
@@ -154,7 +165,7 @@ def matchup(data, gid, tv):
         if {t["name"] for t in teams} == {"South Carolina", "Clemson"}
         else "Matchup Predictor"
     )
-    s = Slide(title, f"WEEK {g['week']}")
+    s = Slide(title, game_label(g).upper())
 
     home = round(g["prob"] * 1000)
     cs = list(map(color, teams))
@@ -358,7 +369,7 @@ def outlook(data, name):
             s.txt(x, y, number(n), 39, tint(n))
     for i, (head, v) in enumerate(
         [
-            ("8+ REGULAR-SEASON WINS", sim["eight"]),
+            (f"{sim['target']}+ REGULAR-SEASON WINS", sim["probability"]),
             ((t["conf"] or "CONFERENCE").upper() + " CHAMPION", sim["title"]),
         ]
     ):
@@ -368,7 +379,7 @@ def outlook(data, name):
         s.txt(x + 246, 1165, pct(v), 61, fg)
     if any(n is None for a in t["stats"].values() for n in a):
         s.txt(540, 1262, "—   National ranking pending", 28)
-    elif season >= 2027 and len(games) == 12:
+    elif sim["target"] == 8 and season >= 2027 and len(games) == 12:
         s.txt(
             540,
             1262,
@@ -430,7 +441,7 @@ def outlook(data, name):
             [
                 ("National rank", "rank", number),
                 ("Expected wins", "expected", lambda v: f"{v:.1f}"),
-                ("8+ wins", "eight", pct),
+                (f"{sim['target']}+ wins", "probability", pct),
                 ("Conference title", "title", pct),
             ]
         ):

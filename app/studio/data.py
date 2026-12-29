@@ -29,7 +29,42 @@ def ranks(items, key, lower=False):
     return result
 
 
-def summarize(row):
+def game_label(game):
+    return "Postseason" if game.get("postseason") else f"Week {game['week']}"
+
+
+def win_target(team, conference):
+    if team.strip().casefold() in {"notre dame", "notre dame fighting irish"}:
+        return 10
+    return 8 if conference.strip().casefold() in {
+        "sec", "acc", "big ten", "big 10", "big 12", "big twelve",
+        "southeastern", "atlantic coast",
+    } else 10
+
+
+def team_assets(records):
+    assets = {}
+    for row in records:
+        fields = {k.lower().replace("_", ""): v for k, v in row.items()}
+        team_id = fields.get("id") or fields.get("teamid")
+        item = dict(
+            ESPN=f"https://a.espncdn.com/i/teamlogos/ncaa/500/{team_id}.png"
+            if str(team_id).isdigit() else None,
+            Color=fields.get("color"),
+            Logo=fields.get("logo") or fields.get("logourl"),
+            Logo_Dark=fields.get("logodark") or fields.get("darklogo"),
+            Abbreviation=fields.get("abbreviation"),
+            Conference=fields.get("conference"),
+        )
+        if team_id is not None:
+            assets[str(team_id)] = item
+        for key in ("school", "cfbname", "team"):
+            if fields.get(key):
+                assets[fields[key].strip().casefold()] = item
+    return assets
+
+
+def summarize(row, target=8):
     dist = [row.get(f"probability_{i}_wins") for i in range(14)]
     if dist[1] is None:
         dist[1] = row.get("probability_1_win")
@@ -42,7 +77,8 @@ def summarize(row):
     return dict(
         record=f"{wins}–{n-wins}",
         expected=sum(i * v for i, v in enumerate(dist)),
-        eight=sum(dist[8:]),
+        target=target,
+        probability=sum(dist[target:]),
         title=row.get("conference_champion_prob")
         if row.get("conference") and "independent" not in row["conference"].lower()
         else None,
@@ -120,10 +156,7 @@ def read_inputs(conn, season, now, *, live=True):
     }
     for g in games:
         g["location"] = venues.get(str(g.get("venueid")))
-    assets = {
-        str(x.get("Id", x.get("id"))): x
-        for x in rows(conn, "SELECT * FROM public.team_map")
-    }
+    assets = team_assets(rows(conn, "SELECT * FROM public.team_map"))
     stats = rows(
         conn,
         "SELECT * FROM public.team_advanced_season_stats WHERE season IN (:s,:p)",
@@ -182,6 +215,7 @@ def assemble(season, current, previous, games, assets, stats, sunday):
             home=h,
             away=a,
             week=g["week"],
+            postseason=str(g.get("seasontype")).strip().lower() == "postseason",
             final=final,
             neutral=g.get("neutralsite"),
             kickoff=dt.isoformat() if dt else "",
@@ -194,13 +228,16 @@ def assemble(season, current, previous, games, assets, stats, sunday):
         )
         schedule[gid] = game
         for side, name, other, sign in [("home", h, a, 1), ("away", a, h, -1)]:
-            tm = assets.get(str(g[side + "id"]), {})
+            tm = assets.get(name.strip().casefold()) or assets.get(str(g.get(side + "id")), {})
             t = teams.setdefault(
                 name,
                 dict(
                     name=name,
                     color=tm.get("Color"),
-                    logo=tm.get("Logo") or tm.get("Logo_Dark"),
+                    logo=tm.get("Logo"),
+                    alternate_logo=tm.get("Logo_Dark"),
+                    espn_logo=tm.get("ESPN"),
+                    conf=tm.get("Conference") or g.get(side + "conference"),
                     abbr=tm.get("Abbreviation") or name[:4].upper(),
                     games=[],
                     wins=0,
@@ -232,7 +269,8 @@ def assemble(season, current, previous, games, assets, stats, sunday):
     for name, t in teams.items():
         r = ratings.get(name, {})
         sim = sims.get(name, {})
-        conf = sim.get("conference") or r.get("conference") or ""
+        conf = sim.get("conference") or r.get("conference") or t["conf"] or ""
+        target = win_target(name, conf)
         rank = r.get("rank")
         year = season if any(g["final"] for g in t["games"]) else season - 1
         t.update(
@@ -260,12 +298,12 @@ def assemble(season, current, previous, games, assets, stats, sunday):
         )
         if sim:
             try:
-                t["sim"] = summarize(sim)
+                t["sim"] = summarize(sim, target)
             except (ValueError, TypeError, KeyError):
                 pass
         if name in prev:
             try:
-                t["old"] = summarize(prev[name])
+                t["old"] = summarize(prev[name], target)
             except (ValueError, TypeError, KeyError):
                 pass
     if any(t["rank"] and t["power"] is None for t in teams.values()):

@@ -130,7 +130,7 @@ def test_week_and_signs():
     assert sc["stats"]["defense"] == [1] * 3 and sc["stats"]["offense"] == [30] * 3
     assert cu["statyear"] == 2026 and sc["statyear"] == 2027
     assert sc["sim"]["expected"] == pytest.approx(7.2) and sc["sim"]["record"] == "7–5"
-    assert sc["sim"]["eight"] == 0.2
+    assert sc["sim"]["probability"] == 0.2
     assert len(art.outlook(d, "Clemson")) == 3
     with pytest.raises(ValueError):
         data.summarize({})
@@ -280,3 +280,40 @@ def test_public_navigation(monkeypatch):
     access.register(pages)
     assert pages["General"][0][0] == "pages/studio_public.py"
     assert pages["General"][0][1]["url_path"] == "studio"
+
+
+def test_mapped_logo_and_https(monkeypatch):
+    link = "http://a.espncdn.com/i/teamlogos/ncaa/500/87.png"
+    assets = data.team_assets([dict(Id=87, School="Notre Dame", Logo=link)])
+    assert assets["notre dame"] is assets["87"]
+    calls = []
+    png = BytesIO()
+    Image.new("RGBA", (20, 20), "red").save(png, "PNG")
+
+    class Response:
+        content = png.getvalue()
+
+        def raise_for_status(self):
+            pass
+
+    def get(url, **kwargs):
+        calls.append(url)
+        return Response()
+
+    monkeypatch.setattr(art.requests, "get", get)
+    art.image.cache_clear()
+    assert art.image(assets["87"]["Logo"]).size == (20, 20)
+    assert art.image("http://example.org/logo.png") is None
+    assert calls == [link.replace("http:", "https:")]
+    art.image.cache_clear()
+
+
+def test_game_labels_and_win_targets():
+    assert data.game_label(dict(week=1, postseason=True)) == "Postseason"
+    assert data.game_label(dict(week=1, postseason=False)) == "Week 1"
+    row = dict(projected_wins=9, projected_losses=3)
+    row.update({f"probability_{i}_wins": 0.25 if 8 <= i <= 11 else 0 for i in range(14)})
+    for conf in ("Big Ten", "Big 12", "SEC", "ACC"):
+        assert data.summarize(row, data.win_target("Team", conf))["probability"] == 1
+    for team, conf in (("Notre Dame", "ACC"), ("Air Force", "Mountain West")):
+        assert data.summarize(row, data.win_target(team, conf))["probability"] == 0.5
