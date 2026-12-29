@@ -11,7 +11,7 @@ from utils.db import get_engine, read_df
 
 
 @st.cache_data(ttl=300, max_entries=4, show_spinner=False)
-def forecasts(season):
+def full_schedule_forecasts(season):
     return load(get_engine(), int(season), live=False)
 
 
@@ -34,7 +34,7 @@ def main():
             return
         season = st.selectbox("Season", seasons)
         with st.spinner("Loading model results…"):
-            data = forecasts(season)
+            data = full_schedule_forecasts(season)
     except (
         SQLAlchemyError,
         RuntimeError,
