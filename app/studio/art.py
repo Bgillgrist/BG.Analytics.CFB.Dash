@@ -360,6 +360,8 @@ def outlook(data, name):
     fg = ink(c)
     season = data["season"]
     label = edition(data)
+    regular = sum(not g.get("postseason") for g in games)
+    post = regular < len(games)
     s = Slide("Team outlook", label)
     s.box(0, 122, 1080, 163, c)
     s.txt(44, 195, name.upper(), 90, fg, 751, "lm", True)
@@ -367,10 +369,16 @@ def outlook(data, name):
     s.badge(t, 192, 432, 125)
     for x, key, val in [
         (511, "PROJECTED RECORD", sim["record"]),
-        (879, "EXPECTED WINS", f"{sim['expected']:.1f}"),
+        (
+            879,
+            "EXPECTED WINS",
+            f"{sim['expected']:.1f}" if sim["expected"] is not None else "TBD",
+        ),
     ]:
         s.txt(x, 358, key, 34, MUTED, 338)
         s.txt(x, 462, val, 132, NAVY, 327, "mm", True)
+    if post:
+        s.txt(695, 550, "Includes scheduled postseason games", 28, MUTED, 660)
     s.box(0, 580, 1080, 145, PANEL)
     for i, (head, val) in enumerate(
         [
@@ -431,12 +439,26 @@ def outlook(data, name):
     lim = max([10] + [abs(g["margin"]) for g in games if g["margin"] is not None])
     s.d.line((40, 713, 1040, 713), NAVY, 3)
     step = 1000 / len(games)
+    if post:
+        # Reserve enough room for the heading even for a single bowl game.
+        split = int(1040 - max(172, step * (len(games) - regular))) if regular else 40
+        if regular:
+            s.txt((40 + split) // 2, 395, "REGULAR SEASON", 26, MUTED, split - 40)
+        s.txt((1040 + split) // 2, 395, "POSTSEASON", 26, NAVY, 1032 - split)
+        if regular:
+            for dash in range(382, 1130, 24):
+                s.box(split - 2, dash, 4, 14, NAVY)
+        step = (split - 40) / max(1, regular)
     for i, g in enumerate(games):
-        x = int(40 + (i + 0.5) * step)
+        if i >= regular:
+            step = (1040 - split) / (len(games) - regular)
+            x = int(split + (i - regular + 0.5) * step)
+        else:
+            x = int(40 + (i + 0.5) * step)
         m = g["margin"]
-        width = int(step * 0.31)
+        width = min(30, int(step * 0.31))
         if m is not None:
-            y = 713 - round(263 * m / lim)
+            y = 713 - round((238 if post else 263) * m / lim)
             col = GREEN if m > 0 else RED if m < 0 else NAVY
             s.d.rectangle(
                 (x - width, min(y, 713), x + width, max(y, 713)),
@@ -459,18 +481,21 @@ def outlook(data, name):
             38,
             MUTED,
         )
-    s.footer("REGULAR SEASON     2 / 3")
+    s.footer("FULL SCHEDULE     2 / 3" if post else "REGULAR SEASON     2 / 3")
     slides.append(s.png())
     s = page("WHAT CHANGED?" if done else "PROJECTED WINS")
     if done:
         prev = t.get("old", {})
+        if post:
+            # Previous season totals omit bowls. Avoid comparing different schedules.
+            prev = {"title": prev.get("title")}
         s.txt(621, 359, "LAST WEEK", 28, MUTED)
         s.txt(892, 359, "NOW", 28, MUTED)
         for i, (title, key, fmt) in enumerate(
             [
                 ("National rank", "rank", number),
                 ("Expected wins", "expected", lambda v: f"{v:.1f}"),
-                (f"{sim['target']}+ wins", "probability", pct),
+                (f"{sim['target']}+ regular-season wins", "probability", pct),
                 ("Conference title", "title", pct),
             ]
         ):
@@ -493,7 +518,7 @@ def outlook(data, name):
                 47,
                 GREEN if delta > 0 else RED if delta < 0 else NAVY,
             )
-    else:
+    elif sim["dist"]:
         s.txt(540, 369, "PROBABILITY BY FINAL WIN TOTAL", 34, MUTED)
         step = 990 / len(sim["dist"])
         for i, v in enumerate(sim["dist"]):
@@ -503,14 +528,30 @@ def outlook(data, name):
                 s.box(x - 23, 851 - h, 46, h, c)
             s.txt(x, 816 - h, f"{v:.0%}", 24, w=step - 2)
             s.txt(x, 892, i, 27)
+    else:
+        s.txt(540, 540, "Waiting for game forecasts", 42)
     nxt = next((g for g in games if not g["final"]), None)
     s.box(48, 962, 984, 279, c)
     if nxt:
-        s.txt(540, 1020, "NEXT GAME   /   " + nxt["opp"].upper(), 40, fg, 914)
+        s.txt(
+            540,
+            1020,
+            ("POSTSEASON   /   " if nxt.get("postseason") else "NEXT GAME   /   ")
+            + nxt["opp"].upper(),
+            40,
+            fg,
+            914,
+        )
         s.txt(540, 1120, pct(nxt["prob"]) + " WIN CHANCE", 65, fg, 910)
         s.txt(540, 1198, "Projected margin   " + signed(nxt["margin"]), 34, fg)
     else:
-        s.txt(540, 1098, "REGULAR SEASON COMPLETE", 51, fg)
+        s.txt(
+            540,
+            1098,
+            "NO MORE SCHEDULED GAMES" if post else "REGULAR SEASON COMPLETE",
+            51,
+            fg,
+        )
     s.footer("TEAM OUTLOOK     3 / 3")
     slides.append(s.png())
     return slides

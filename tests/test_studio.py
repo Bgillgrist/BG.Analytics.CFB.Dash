@@ -317,3 +317,35 @@ def test_game_labels_and_win_targets():
         assert data.summarize(row, data.win_target("Team", conf))["probability"] == 1
     for team, conf in (("Notre Dame", "ACC"), ("Air Force", "Mountain West")):
         assert data.summarize(row, data.win_target(team, conf))["probability"] == 0.5
+
+
+def test_postseason_schedule(tmp_path):
+    fixtures = [dict(id=i, hometeam="Home", awayteam="Away", week=1,
+                     seasontype="postseason" if i > 12 else "regular",
+                     completed=i != 14, homepoints=30, awaypoints=17 if i <= 12 else 35)
+                for i in range(1, 15)]
+    fixtures[12].update(seasontype="regular", notes="SEC Championship",
+                        homeclassification="fbs", awayclassification="fbs",
+                        homeconference="SEC", awayconference="SEC")
+    row = dict(team="Home", conference="SEC", projected_wins=12, projected_losses=1,
+               **{f"probability_{i}_wins": int(i==12) for i in range(14)})
+    current = dict(team_rating=[dict(team="Home", rank=1, power_rating=20)],
+                   season_prediction=[row],
+                   game_prediction=[dict(gameid=14, homewinprob=.75, homespread=-6)])
+    def build():
+        return data.assemble(2026, current, {}, fixtures+[fixtures[-1]], {}, [], now.date())
+    d = build()
+    t = d["teams"]["Home"]
+    assert t["actual"] == "12–1"
+    assert t["sim"]["record"] == "13–1"
+    assert t["sim"]["expected"] == 12.75
+    assert t["sim"]["probability"] == 1
+    assert [g["margin"] for g in t["games"] if g["postseason"]] == [-5, 6]
+    assert d["teams"]["Away"]["games"][-1]["margin"] == -6
+    png = art.outlook(d, "Home")[1]
+    chart = Image.open(BytesIO(png))
+    assert chart.getpixel((868, 385)) != chart.getpixel((868, 400))
+    current["game_prediction"] = []
+    assert build()["teams"]["Home"]["sim"]["expected"] is None
+    fixtures[-1]["completed"] = True
+    assert build()["teams"]["Home"]["sim"]["record"] == "12–2"

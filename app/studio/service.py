@@ -118,7 +118,15 @@ def render(data, kind, key, config):
         names = [key]
         pics = art.outlook(data, key)
         t = teams[key]
-        caption = f"{key} season outlook • {t['actual']} now, {t['sim']['expected']:.1f} expected wins. Which game changes the season?"
+        expected = t["sim"]["expected"]
+        forecast = (
+            f"{expected:.1f} expected wins"
+            if expected is not None
+            else "forecast pending"
+        )
+        caption = f"{key} season outlook • {t['actual']} now, {forecast}. Which game changes the season?"
+        if all(g["final"] for g in t["games"]):
+            caption = f"{key} • {t['actual']} through all scheduled games. Which game defined the season?"
     else:
         g = data["games"][key]
         names = [g["away"], g["home"]]

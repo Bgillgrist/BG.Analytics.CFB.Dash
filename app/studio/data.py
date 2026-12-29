@@ -36,10 +36,21 @@ def game_label(game):
 def win_target(team, conference):
     if team.strip().casefold() in {"notre dame", "notre dame fighting irish"}:
         return 10
-    return 8 if conference.strip().casefold() in {
-        "sec", "acc", "big ten", "big 10", "big 12", "big twelve",
-        "southeastern", "atlantic coast",
-    } else 10
+    return (
+        8
+        if conference.strip().casefold()
+        in {
+            "sec",
+            "acc",
+            "big ten",
+            "big 10",
+            "big 12",
+            "big twelve",
+            "southeastern",
+            "atlantic coast",
+        }
+        else 10
+    )
 
 
 def team_assets(records):
@@ -49,7 +60,8 @@ def team_assets(records):
         team_id = fields.get("id") or fields.get("teamid")
         item = dict(
             ESPN=f"https://a.espncdn.com/i/teamlogos/ncaa/500/{team_id}.png"
-            if str(team_id).isdigit() else None,
+            if str(team_id).isdigit()
+            else None,
             Color=fields.get("color"),
             Logo=fields.get("logo") or fields.get("logourl"),
             Logo_Dark=fields.get("logodark") or fields.get("darklogo"),
@@ -168,6 +180,46 @@ def read_inputs(conn, season, now, *, live=True):
     return result
 
 
+def is_postseason(g):
+    kind = (g.get("seasontype") or "regular").strip().lower()
+    # Match the season model's treatment of conference title games.
+    return kind == "postseason" or (
+        kind == "regular"
+        and "championship" in (g.get("notes") or "").lower()
+        and g.get("homeconference") == g.get("awayconference")
+        and all(
+            (g.get(side + "classification") or "").lower() == "fbs"
+            for side in ("home", "away")
+        )
+    )
+
+
+def schedule_projection(games, sim):
+    # Season simulations can already include a conference title game.
+    # Use the scheduled games directly, with fixed outcomes for finals.
+    dist = [1.0]
+    regular = sum(not g["postseason"] for g in games)
+    probability = None
+    for i, game in enumerate(games):
+        if i == regular:
+            probability = sum(dist[sim["target"] :])
+        p = int(game["margin"] > 0) if game["final"] else game["prob"]
+        if p is None or not 0 <= p <= 1:
+            return dict(
+                sim, record="TBD", expected=None, probability=probability, dist=[]
+            )
+        p = float(p)
+        dist = [loss * (1 - p) + win * p for loss, win in zip(dist + [0], [0] + dist)]
+    wins = dist.index(max(dist))
+    return dict(
+        sim,
+        record=f"{wins}–{len(games)-wins}",
+        dist=dist,
+        expected=sum(i * v for i, v in enumerate(dist)),
+        probability=probability,
+    )
+
+
 def assemble(season, current, previous, games, assets, stats, sunday):
     old = by_team(previous.get("team_rating", []))
     sims = by_team(current.get("season_prediction", []))
@@ -195,6 +247,8 @@ def assemble(season, current, previous, games, assets, stats, sunday):
         if g.get("cancelled") or g.get("postponed"):
             continue
         gid = str(g["id"])
+        if gid in schedule:
+            continue
         p = forecasts.get(gid, {})
         h, a = g["hometeam"], g["awayteam"]
         if p and (p.get("home_team", h) != h or p.get("away_team", a) != a):
@@ -215,7 +269,7 @@ def assemble(season, current, previous, games, assets, stats, sunday):
             home=h,
             away=a,
             week=g["week"],
-            postseason=str(g.get("seasontype")).strip().lower() == "postseason",
+            postseason=is_postseason(g),
             final=final,
             neutral=g.get("neutralsite"),
             kickoff=dt.isoformat() if dt else "",
@@ -228,7 +282,9 @@ def assemble(season, current, previous, games, assets, stats, sunday):
         )
         schedule[gid] = game
         for side, name, other, sign in [("home", h, a, 1), ("away", a, h, -1)]:
-            tm = assets.get(name.strip().casefold()) or assets.get(str(g.get(side + "id")), {})
+            tm = assets.get(name.strip().casefold()) or assets.get(
+                str(g.get(side + "id")), {}
+            )
             t = teams.setdefault(
                 name,
                 dict(
@@ -244,7 +300,10 @@ def assemble(season, current, previous, games, assets, stats, sunday):
                     losses=0,
                 ),
             )
-            if (g.get("seasontype") or "regular").lower() != "regular":
+            if (g.get("seasontype") or "regular").strip().lower() not in (
+                "regular",
+                "postseason",
+            ):
                 continue
             margin = None
             if final:
@@ -257,6 +316,7 @@ def assemble(season, current, previous, games, assets, stats, sunday):
                 dict(
                     id=gid,
                     opp=other,
+                    postseason=game["postseason"],
                     final=final,
                     margin=margin,
                     prob=None
@@ -267,6 +327,7 @@ def assemble(season, current, previous, games, assets, stats, sunday):
                 )
             )
     for name, t in teams.items():
+        t["games"].sort(key=lambda g: g["postseason"])
         r = ratings.get(name, {})
         sim = sims.get(name, {})
         conf = sim.get("conference") or r.get("conference") or t["conf"] or ""
@@ -299,6 +360,8 @@ def assemble(season, current, previous, games, assets, stats, sunday):
         if sim:
             try:
                 t["sim"] = summarize(sim, target)
+                if any(g["postseason"] for g in t["games"]):
+                    t["sim"] = schedule_projection(t["games"], t["sim"])
             except (ValueError, TypeError, KeyError):
                 pass
         if name in prev:
