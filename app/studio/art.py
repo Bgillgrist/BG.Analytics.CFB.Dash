@@ -181,7 +181,10 @@ def matchup(data, gid, tv):
         if {t["name"] for t in teams} == {"South Carolina", "Clemson"}
         else "Matchup Predictor"
     )
-    s = Slide(title, game_label(g).upper())
+    label = game_label(g).upper()
+    if data.get("historical_day"):
+        label += f" · {edition(data)}"
+    s = Slide(title, label)
 
     home = round(g["prob"] * 1000)
     cs = list(map(color, teams))
@@ -317,7 +320,9 @@ def rankings(data):
         for gi, (head, items) in enumerate(groups):
             top = 183 + gi * 564
             s.txt(40, top, head, 48, NAVY, 990, "lm", True)
-            headings = ("RANK", "GAP") if page == 4 else ("LAST WEEK", "NOW")
+            comparison = data.get("comparison_day")
+            before_label = datetime.fromisoformat(comparison).strftime("%b %d").upper() if comparison else "LAST WEEK"
+            headings = ("RANK", "GAP") if page == 4 else (before_label, "NOW")
             for x, heading in zip((783, 953), headings):
                 s.txt(x, top, heading, 31, MUTED)
             if not items:
@@ -392,7 +397,10 @@ def outlook(data, name):
             s.box(x, 605, 2, 94, RULE)
         s.txt(x + 162, 615, head.upper(), 30, NAVY, 301)
         s.txt(x + 162, 667, number(val), 59, NAVY)
-    s.txt(54, 778, str(t["statyear"]) + " NATIONAL RANKS", 33, MUTED, 465, "lm")
+    stats_label = str(t["statyear"]) + " NATIONAL RANKS"
+    if data.get("historical_day") and t["statyear"] == season:
+        stats_label = "HISTORICAL STAT RANKS UNAVAILABLE"
+    s.txt(54, 778, stats_label, 33, MUTED, 465, "lm")
     for k, (side, x) in enumerate([("offense", 665), ("defense", 912)]):
         s.txt(x, 778, side.upper(), 31, MUTED)
         for i, metric in enumerate(METRICS):

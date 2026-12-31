@@ -9,6 +9,11 @@ ET = ZoneInfo("America/New_York")
 METRICS = ("ppa", "successrate", "explosiveness")
 
 
+def date_cutoff(day, now):
+    """Use the end of a past Eastern date and the current time for today."""
+    return min(datetime.combine(day + timedelta(days=1), datetime.min.time(), ET), now)
+
+
 def rows(conn, sql, **params):
     return [dict(row) for row in conn.execute(text(sql), params).mappings()]
 
@@ -98,7 +103,7 @@ def summarize(row, target=8):
     )
 
 
-def snapshot(conn, season, start, end, live=False):
+def snapshot(conn, season, start, end, live=False, *, historical=False, ratings_only=False):
     # Use separate successful versions: unchanged ETL runs may be marked duplicate.
     out = {}
     for kind, table in [
@@ -106,6 +111,8 @@ def snapshot(conn, season, start, end, live=False):
         ("season_prediction", "season_predictions_full"),
         ("game_prediction", "game_predictions_full"),
     ]:
+        if (historical and kind == "game_prediction") or (ratings_only and kind != "team_rating"):
+            continue
         rid = kind + "_run_id"
         if live:
             status = rows(
@@ -119,13 +126,13 @@ def snapshot(conn, season, start, end, live=False):
                 raise ValueError(
                     f"Latest {kind} job is incomplete. Retry after a successful update."
                 )
-        priority = model_preference_sql("model_version", derived=True)
+        priority = "" if historical else model_preference_sql("model_version", derived=True) + ", "
         found = rows(
             conn,
             f"""SELECT {rid},model_version,completed_at FROM public.{kind}_runs
             WHERE season=:season AND status='success' AND run_type IN ('manual','nightly')
             AND completed_at < :end AND completed_at >= :start
-            ORDER BY {priority},completed_at DESC LIMIT 1""",
+            ORDER BY {priority}completed_at DESC, {rid} DESC LIMIT 1""",
             season=season,
             start=start,
             end=end,
@@ -146,21 +153,74 @@ def snapshot(conn, season, start, end, live=False):
     return out
 
 
-def read_inputs(conn, season, now, *, live=True):
-    today = now.date()
-    sunday = today - timedelta(days=(today.weekday() + 1) % 7)
-    boundary = datetime.combine(sunday, datetime.min.time(), tzinfo=ET)
-    current = snapshot(
-        conn, season, datetime(season - 1, 1, 1, tzinfo=ET), now, live=live
+def historical_forecasts(conn, season, cutoff, research=False):
+    return rows(
+        conn,
+        """WITH eligible AS (
+            SELECT p.gameid, p.home_team, p.away_team, p.homewinprob,
+                   p.homespread, p.model_version, r.run_type,
+                   CASE WHEN r.run_type = 'backfill'
+                        THEN r.run_date::timestamp AT TIME ZONE 'America/New_York'
+                        ELSE r.completed_at END AS forecast_at,
+                   r.game_prediction_run_id
+            FROM public.game_predictions_full p
+            JOIN public.game_prediction_runs r USING (game_prediction_run_id)
+            JOIN public.game_data g ON g.id::text = p.gameid AND g.season = p.season
+            WHERE r.season = :season AND p.season = :season AND r.status = 'success'
+              AND g.startdate IS NOT NULL
+              AND (CASE WHEN r.run_type = 'backfill'
+                        THEN r.run_date::timestamp AT TIME ZONE 'America/New_York'
+                        ELSE r.completed_at END) < LEAST(:cutoff, g.startdate)
+              AND p.homewinprob IS NOT NULL AND p.homespread IS NOT NULL
+              AND ((:research AND r.run_type = 'backfill' AND r.model_version = 'BG.2027.Ridge')
+                   OR (NOT :research AND r.run_type IN ('manual', 'nightly')))
+        ), changes AS (
+            SELECT eligible.*,
+                   LAG(ARRAY[homewinprob, homespread]) OVER (
+                       PARTITION BY gameid ORDER BY forecast_at, game_prediction_run_id
+                   ) AS prior_values
+            FROM eligible
+        )
+        SELECT DISTINCT ON (gameid) *
+        FROM changes
+        WHERE ARRAY[homewinprob, homespread] IS DISTINCT FROM prior_values
+        ORDER BY gameid, forecast_at DESC, game_prediction_run_id DESC""",
+        season=season,
+        cutoff=cutoff,
+        research=research,
     )
-    previous = snapshot(conn, season, boundary - timedelta(days=7), boundary)
-    if not current.get("team_rating"):
+
+
+def read_inputs(conn, season, now, *, live=True, day=None, compare_day=None, research=False):
+    today = now.date()
+    selected = day or today
+    sunday = selected - timedelta(days=(selected.weekday() + 1) % 7)
+    boundary = datetime.combine(sunday, datetime.min.time(), tzinfo=ET)
+    start = datetime(season - 1, 1, 1, tzinfo=ET)
+    cutoff = date_cutoff(selected, now) if day else now
+    current = snapshot(
+        conn, season, start, cutoff, live=live and day is None, historical=day is not None
+    )
+    previous = snapshot(
+        conn, season, start if compare_day else boundary - timedelta(days=7),
+        date_cutoff(compare_day, now) if compare_day else boundary,
+        historical=day is not None, ratings_only=compare_day is not None,
+    )
+    if day:
+        current["game_prediction"] = historical_forecasts(conn, season, cutoff, research)
+    if day is None and not current.get("team_rating"):
         raise ValueError("No successful ratings snapshot for this season.")
     games = rows(
         conn,
-        """SELECT g.* FROM public.game_data g
+        """SELECT g.*,
+            (CASE WHEN g.starttimetbd IS TRUE
+                  THEN ((g.startdate AT TIME ZONE 'America/New_York')::date + 1)::timestamp
+                       AT TIME ZONE 'America/New_York'
+                  ELSE g.startdate + interval '4 hours' END) <= :cutoff AS result_visible
+            FROM public.game_data g
       WHERE g.season=:s ORDER BY g.startdate,g.id""",
         s=season,
+        cutoff=cutoff,
     )
     venues = {
         str(x.get("Id", x.get("id"))): x
@@ -171,12 +231,19 @@ def read_inputs(conn, season, now, *, live=True):
     assets = team_assets(rows(conn, "SELECT * FROM public.team_map"))
     stats = rows(
         conn,
-        "SELECT * FROM public.team_advanced_season_stats WHERE season IN (:s,:p)",
+        """SELECT * FROM public.team_advanced_season_stats
+           WHERE season = :p OR (NOT :historical AND season = :s)""",
         s=season,
         p=season - 1,
+        historical=day is not None,
     )
-    result = assemble(season, current, previous, games, assets, stats, sunday)
-    result["as_of"] = now.isoformat()
+    result = assemble(season, current, previous, games, assets, stats, day or sunday, historical=day is not None)
+    result["as_of"] = now.isoformat() if day is None else cutoff.isoformat()
+    if day:
+        result["historical_day"] = day.isoformat()
+        result["comparison_day"] = compare_day.isoformat() if compare_day else None
+        result["has_ratings"] = bool(current.get("team_rating"))
+        result["has_comparison"] = bool(previous.get("team_rating"))
     return result
 
 
@@ -220,11 +287,11 @@ def schedule_projection(games, sim):
     )
 
 
-def assemble(season, current, previous, games, assets, stats, sunday):
+def assemble(season, current, previous, games, assets, stats, sunday, *, historical=False):
     old = by_team(previous.get("team_rating", []))
     sims = by_team(current.get("season_prediction", []))
     prev = by_team(previous.get("season_prediction", []))
-    ratings = by_team(current["team_rating"])
+    ratings = by_team(current.get("team_rating", []))
     sos = ranks([r for t, r in sims.items() if t in ratings], "strength_of_schedule")
     advanced = {}
     for year in [season - 1, season]:
@@ -261,7 +328,7 @@ def assemble(season, current, previous, games, assets, stats, sunday):
                 dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
             dt = dt.astimezone(ET)
         loc = {str(k).lower(): v for k, v in (g.get("location") or {}).items()}
-        final = bool(g["completed"])
+        final = bool(g["completed"] and (not historical or g.get("result_visible")))
         if final and None in (g.get("homepoints"), g.get("awaypoints")):
             continue
         game = dict(
@@ -279,6 +346,9 @@ def assemble(season, current, previous, games, assets, stats, sunday):
             state=loc.get("state"),
             prob=p.get("homewinprob"),
             spread=p.get("homespread"),
+            forecast_at=p.get("forecast_at"),
+            forecast_model=p.get("model_version"),
+            forecast_type=p.get("run_type"),
         )
         schedule[gid] = game
         for side, name, other, sign in [("home", h, a, 1), ("away", a, h, -1)]:
@@ -304,6 +374,8 @@ def assemble(season, current, previous, games, assets, stats, sunday):
                 "regular",
                 "postseason",
             ):
+                continue
+            if historical and game["postseason"] and not final and not p:
                 continue
             margin = None
             if final:

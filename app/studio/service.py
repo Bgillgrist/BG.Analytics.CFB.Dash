@@ -94,14 +94,26 @@ def options(data, config, now):
     return sorted(items)
 
 
-def load(engine, season, *, live=True):
+def load(engine, season, *, live=True, day=None, compare_day=None, research=False):
     with engine.connect() as conn:
         return read_inputs(
             conn.execution_options(isolation_level="REPEATABLE READ"),
             season,
             datetime.now(ET),
             live=live,
+            day=day,
+            compare_day=compare_day,
+            research=research,
         )
+
+
+def forecast_available(data, game):
+    if game["prob"] is None or game["spread"] is None:
+        return False
+    if data.get("historical_day") and game.get("forecast_at") and game.get("kickoff"):
+        kickoff_day = datetime.fromisoformat(game["kickoff"]).astimezone(ET).date()
+        return data["historical_day"] <= kickoff_day.isoformat()
+    return not game["final"] and not started(game, datetime.fromisoformat(data["as_of"]))
 
 
 def render(data, kind, key, config):
@@ -111,9 +123,8 @@ def render(data, kind, key, config):
     if kind == TOP:
         names = []
         pics = art.rankings(data)
-        caption = (
-            f"BG Analytics Top 25 • Week of {data['edition']}. Who belongs higher?"
-        )
+        label = "As of" if data.get("historical_day") else "Week of"
+        caption = f"BG Analytics Top 25 • {label} {data['edition']}. Who belongs higher?"
     elif kind == TEAM:
         names = [key]
         pics = art.outlook(data, key)
@@ -130,8 +141,8 @@ def render(data, kind, key, config):
     else:
         g = data["games"][key]
         names = [g["away"], g["home"]]
-        if data.get("as_of") and started(g, datetime.fromisoformat(data["as_of"])):
-            raise ValueError("Kickoff has passed")
+        if data.get("as_of") and not forecast_available(data, g):
+            raise ValueError("No pregame forecast is available for this date")
         pics = art.matchup(data, key, tv)
         caption = f"{names[0]} vs {names[1]} • {names[1]} has a {g['prob']:.1%} chance to win. Who are you picking?"
     return (

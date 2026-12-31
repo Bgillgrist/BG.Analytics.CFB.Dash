@@ -20,6 +20,10 @@ def apply_team_appearance(teams, alternate_colors=None, alternate_logos=None):
     dark logos wherever available. An explicit empty selection uses primaries.
     """
     result = teams.copy()
+    # A column containing only missing logos can be inferred as numeric.
+    for column in ("team_logo", "team_logo_dark"):
+        if column in result:
+            result[column] = result[column].astype(object)
     colors = DEFAULT_ALTERNATE_COLORS if alternate_colors is None else set(alternate_colors)
     logos = set(result["team_key"]) if alternate_logos is None else set(alternate_logos)
     for index, row in result.iterrows():

@@ -385,3 +385,36 @@ def test_postseason_outlook_switch(monkeypatch):
     games[-1].update(final=True, margin=3)
     render()
     assert "No upcoming game scheduled" in labels
+
+
+def test_historical_matchup_uses_pregame_forecast_on_kickoff_date():
+    kickoff = datetime(2027, 11, 20, 16, tzinfo=data.ET)
+    game = dict(
+        kickoff=kickoff.isoformat(), final=True, tbd=False, prob=.7, spread=-6,
+        forecast_at=kickoff - timedelta(days=7),
+    )
+    assert data.date_cutoff(kickoff.date(), now) == datetime(
+        2027, 11, 21, tzinfo=data.ET
+    )
+    assert data.date_cutoff(now.date(), now) == now
+    assert service.forecast_available({"historical_day": "2027-11-20"}, game)
+    assert not service.forecast_available({"historical_day": "2027-11-21"}, game)
+
+
+def test_historical_team_record_does_not_use_future_final_score():
+    kickoff = datetime(2027, 11, 20, 16, tzinfo=data.ET)
+    game = dict(
+        id=1, hometeam="Home", awayteam="Away", week=12, startdate=kickoff,
+        completed=True, homepoints=35, awaypoints=14, result_visible=False,
+    )
+    current = {
+        "team_rating": [],
+        "game_prediction": [{"gameid": "1", "homespread": -6, "homewinprob": .7}],
+    }
+    earlier = data.assemble(2027, current, {}, [game], {}, [], kickoff.date(), historical=True)
+    assert earlier["teams"]["Home"]["actual"] == "0–0"
+    assert earlier["teams"]["Home"]["games"][0]["margin"] == 6
+    game["result_visible"] = True
+    later = data.assemble(2027, current, {}, [game], {}, [], kickoff.date(), historical=True)
+    assert later["teams"]["Home"]["actual"] == "1–0"
+    assert later["teams"]["Home"]["games"][0]["margin"] == 21

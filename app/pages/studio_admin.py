@@ -1,5 +1,5 @@
 """Owner-only workspace. Never import this page from the public dashboard."""
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from io import BytesIO
 from zipfile import ZipFile
 import streamlit as st
@@ -13,7 +13,7 @@ import requests
 from sqlalchemy import create_engine, select
 from studio import store
 from studio.data import game_label, ET, media
-from studio.service import load, options, generate, TOP, TEAM, GAME, RULES, FLAGS
+from studio.service import forecast_available, load, options, generate, TOP, TEAM, GAME, RULES, FLAGS
 
 
 @st.cache_resource
@@ -247,11 +247,29 @@ def workspace(engine):
     season = st.number_input(
         "Season", 2000, 2100, int(config.get("season", now.year)), step=1
     )
+    day = compare_day = None
+    research = False
+    if view == "Generate" and st.toggle("Historical date"):
+        first = date(season, 1, 1)
+        last = min(now.date(), date(season + 1, 2, 28))
+        if last < first:
+            st.info("Choose a season that has already started.")
+            return
+        day = st.date_input("Forecast date (Eastern)", last, min_value=first, max_value=last, key=f"admin_date_{season}")
+        if st.checkbox("Compare power rankings with another date", value=True):
+            compare_day = st.date_input(
+                "Compare with date", max(first, day - timedelta(days=7)),
+                min_value=first, max_value=last, key=f"admin_comparison_{season}",
+            )
+        research = st.checkbox("Use Ridge research backfill for matchup forecasts")
+    source_key = (season, day, compare_day, research)
+    historical_options = dict(day=day, compare_day=compare_day, research=research) if day else {}
     if st.button("Refresh source data"):
-        st.session_state.pop("studio_data", None)
-    if st.session_state.get("studio_data", {}).get("season") != season:
+        st.session_state.pop("studio_source_key", None)
+    if st.session_state.get("studio_source_key") != source_key:
         with st.spinner("Reading completed model runs…"):
-            st.session_state.studio_data = load(engine, season)
+            st.session_state.studio_data = load(engine, season, **historical_options)
+            st.session_state.studio_source_key = source_key
     data = st.session_state.studio_data
     with st.expander("Loaded snapshots"):
         st.json(data["sources"])
@@ -259,7 +277,7 @@ def workspace(engine):
     games = {
         k: f"{g['away']} vs {g['home']} · {game_label(g)} · ID {k}"
         for k, g in data["games"].items()
-        if not g["final"]
+        if (day and forecast_available(data, g)) or (not day and not g["final"])
     }
     if view == "Calendar & rules":
         st.caption(
@@ -344,16 +362,19 @@ def workspace(engine):
 
     kind = st.selectbox("Template", [TOP, TEAM, GAME, "All matching rules"])
     if kind == TOP:
-        items = [(TOP, "FBS")]
+        items = [(TOP, "FBS")] if not day or (data["has_ratings"] and (not compare_day or data["has_comparison"])) else []
+        if not items:
+            st.info("A saved power ranking is required on or before each selected date.")
     elif kind == TEAM:
-        items = [(TEAM, n) for n in st.multiselect("Teams", teams)]
+        available = [n for n in teams if not day or data["teams"][n].get("sim")]
+        items = [(TEAM, n) for n in st.multiselect("Teams", available)]
     elif kind == GAME:
         items = [
             (GAME, k)
             for k in st.multiselect("Games", list(games), format_func=games.get)
         ]
     else:
-        items = options(data, config, now)
+        items = options(data, config, datetime.fromisoformat(data["as_of"]))
     st.caption(f"{len(items)} posts selected • identical drafts are reused.")
     if items:
         st.dataframe(
@@ -361,10 +382,10 @@ def workspace(engine):
         )
     if st.button("Generate drafts", disabled=not items, type="primary"):
         with st.spinner("Preparing graphics…"):
-            data = load(engine, season)
+            data = load(engine, season, **historical_options)
             st.session_state.studio_data = data
             key = st.secrets["studio"].get("cfbd_api_key")
-            if any(k == GAME for k, _ in items):
+            if not day and any(k == GAME for k, _ in items):
                 try:
                     config["tv"] = {**media(season, key), **config.get("tv", {})}
                 except (requests.RequestException, KeyError, TypeError, ValueError):
